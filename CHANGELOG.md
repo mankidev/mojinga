@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.1.1
 
 - The app is available in German, French, Spanish, Portuguese and Russian.
 
