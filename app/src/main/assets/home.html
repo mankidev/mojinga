@@ -48,7 +48,7 @@ input::placeholder { color: var(--dim); }
       }, 350);
     });
   })();
-document.getElementById("q").placeholder = (navigator.language || "").toLowerCase().indexOf("tr") === 0 ? "Dizinin ötesinde ara" : "Search past the index";
+document.getElementById("q").placeholder = {tr: "Dizinin ötesinde ara", de: "Jenseits des Index suchen", fr: "Chercher au-delà de l'index", es: "Busca más allá del índice", pt: "Pesquise além do índice", ru: "Поиск за пределами индекса"}[(navigator.language || "").toLowerCase().slice(0, 2)] || "Search past the index";
 </script>
 </body>
 </html>

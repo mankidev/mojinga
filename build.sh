@@ -24,7 +24,7 @@ done
 
 D8() { "$JAVA_HOME/bin/java" -cp "$R8_JAR" com.android.tools.r8.D8 "$@"; }
 
-LIBS=("$ROOT"/libs/*.jar)
+LIBS=("$ROOT"/app/libs/*.jar)
 CLASSPATH="$(printf '%s:' "${LIBS[@]}")"
 LIBSUM="$(cat "${LIBS[@]}" | sha256sum | cut -c1-16)"
 if [ ! -f "$LIBDEX/$LIBSUM/classes.dex" ]; then
@@ -37,13 +37,13 @@ rm -rf "$OUT"
 mkdir -p "$OUT/gen" "$OUT/classes" "$OUT/dex"
 
 echo ">> aapt2"
-aapt2 compile --dir "$ROOT/res" -o "$OUT/res.zip"
-aapt2 link -o "$OUT/base.apk" -I "$ANDROID_JAR" --manifest "$ROOT/AndroidManifest.xml" \
-  -R "$OUT/res.zip" -A "$ROOT/assets" --java "$OUT/gen" \
+aapt2 compile --dir "$ROOT/app/src/main/res" -o "$OUT/res.zip"
+aapt2 link -o "$OUT/base.apk" -I "$ANDROID_JAR" --manifest "$ROOT/app/src/main/AndroidManifest.xml" \
+  -R "$OUT/res.zip" -A "$ROOT/app/src/main/assets" --java "$OUT/gen" \
   --min-sdk-version $MIN_SDK --target-sdk-version $TARGET_SDK --auto-add-overlay
 
 echo ">> javac"
-command find "$ROOT/src" "$OUT/gen" -name '*.java' > "$OUT/sources.txt"
+command find "$ROOT/app/src/main/java" "$OUT/gen" -name '*.java' > "$OUT/sources.txt"
 "$JAVA_HOME/bin/javac" --release 11 -encoding UTF-8 -nowarn -Xlint:-options \
   -cp "$ANDROID_JAR:$CLASSPATH" -d "$OUT/classes" "@$OUT/sources.txt" 2>"$OUT/javac.log" \
   || { cat "$OUT/javac.log" >&2; exit 1; }

@@ -5,7 +5,6 @@
     <string name="back">Back</string>
     <string name="forward">Forward</string>
     <string name="reload">Reload</string>
-    <string name="stop">Stop</string>
     <string name="menu">Menu</string>
     <string name="js_off">Turn off JavaScript on this site</string>
     <string name="js_on">Turn on JavaScript on this site</string>
@@ -21,10 +20,6 @@
     <string name="close_tab">Close tab</string>
     <string name="site_safe">Connection is secure</string>
     <string name="site_unsafe">Connection is not secure</string>
-    <string name="site_safe_note">What you send to this site is encrypted.</string>
-    <string name="site_http_note">This site does not use encryption. Do not enter passwords or card details.</string>
-    <string name="site_cert_note">This site\'s certificate is not valid. Someone else may be reading the connection.</string>
-    <string name="site_issuer">Certificate: %1$s</string>
     <string name="site_blocked">%1$d ads and trackers blocked on this page</string>
     <string name="site_info">Site info</string>
     <string name="find_in_page">Find in page</string>
@@ -38,11 +33,8 @@
     <string name="translate_fail">Could not translate</string>
     <string name="site_perms">Permissions</string>
     <string name="perm_none">No permissions granted</string>
-    <string name="perm_ask">Asks each time: downloads, opening other apps</string>
-    <string name="perm_blocked">Blocked: location, camera, microphone, notifications, pop-ups, file upload</string>
     <string name="perm_tried">This site asked for %1$s and was refused</string>
     <string name="perm_redirect">This site tried to send you to %1$s and was stopped</string>
-    <string name="perm_guard">Checked against %1$d known dangerous sites</string>
     <string name="perm_camera">the camera</string>
     <string name="perm_mic">the microphone</string>
     <string name="perm_location">your location</string>

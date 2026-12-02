@@ -185,8 +185,8 @@ final class Local {
         String head = "<!doctype html><meta charset=utf-8><meta name=viewport content='width=device-width'>"
                 + (running ? "<meta http-equiv=refresh content=2>" : "")
                 + "<style>body{background:#0e1830;color:#fff;font:13px monospace;padding:12px}a{color:#cfff0d}</style><pre>";
-        String body = benchOut.isEmpty() && !running ? "<a href='/api/bench?start=1'>Testi başlat</a>" : esc(benchOut);
-        String tail = running ? "\n... sürüyor" : "\n<a href='/api/bench?start=1'>Yeniden başlat</a>";
+        String body = benchOut.isEmpty() && !running ? "<a href='/api/bench?start=1'>Start the test</a>" : esc(benchOut);
+        String tail = running ? "\n... running" : "\n<a href='/api/bench?start=1'>Run again</a>";
         return respond("text/html", (head + body + tail + "</pre>").getBytes(StandardCharsets.UTF_8), 200, "OK");
     }
 
@@ -229,13 +229,13 @@ final class Local {
             if (first >= 0) firsts.add(first);
             if (ready >= 0) readies.add(ready);
             if (done >= 0) dones.add(done);
-            b.append(String.format(Locale.ROOT, "\n%-26s ilk %5s  hazır %5s  bitti %5s  %d sonuç\n", q,
+            b.append(String.format(Locale.ROOT, "\n%-26s first %5s  ready %5s  done %5s  %d results\n", q,
                     ms(first), ms(ready), ms(done), count));
             List<Meta.Status> st = new java.util.ArrayList<>(job.statuses());
             st.sort((x, y) -> Long.compare(x.ms, y.ms));
             for (Meta.Status s : st) {
                 b.append(String.format(Locale.ROOT, "   %-11s %5d ms  n=%-3d%s%s\n", s.engine, s.ms, s.count,
-                        s.blocked ? " ENGEL" : "", s.error != null ? " hata: " + s.error : ""));
+                        s.blocked ? " BLOCKED" : "", s.error != null ? " error: " + s.error : ""));
                 long[] e = perEngine.computeIfAbsent(s.engine, k -> new long[4]);
                 e[0] += s.ms;
                 e[1]++;
@@ -244,9 +244,9 @@ final class Local {
             }
             benchOut = b.toString();
         }
-        b.append("\nORTANCA  ilk ").append(ms(median(firsts))).append("  hazır ").append(ms(median(readies)))
-                .append("  bitti ").append(ms(median(dones))).append('\n');
-        b.append("\nMOTOR       ort ms  en kötü  sonuçsuz\n");
+        b.append("\nMEDIAN  first ").append(ms(median(firsts))).append("  ready ").append(ms(median(readies)))
+                .append("  done ").append(ms(median(dones))).append('\n');
+        b.append("\nENGINE      avg ms    worst  empty\n");
         for (Map.Entry<String, long[]> e : perEngine.entrySet()) {
             long[] v = e.getValue();
             b.append(String.format(Locale.ROOT, "%-11s %6d  %7d  %d/%d\n", e.getKey(), v[0] / Math.max(1, v[1]), v[3], v[2], v[1]));

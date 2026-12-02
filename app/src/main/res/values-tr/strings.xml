@@ -4,7 +4,6 @@
     <string name="back">Geri</string>
     <string name="forward">İleri</string>
     <string name="reload">Yenile</string>
-    <string name="stop">Durdur</string>
     <string name="menu">Menü</string>
     <string name="js_off">Bu sitede JavaScript\'i kapat</string>
     <string name="js_on">Bu sitede JavaScript\'i aç</string>
@@ -20,10 +19,6 @@
     <string name="close_tab">Sekmeyi kapat</string>
     <string name="site_safe">Bağlantı güvenli</string>
     <string name="site_unsafe">Bağlantı güvenli değil</string>
-    <string name="site_safe_note">Bu siteye gönderdiklerin şifreli gider.</string>
-    <string name="site_http_note">Bu site şifreleme kullanmıyor. Şifre ya da kart bilgisi girme.</string>
-    <string name="site_cert_note">Sitenin sertifikası geçersiz. Bağlantıyı başkası okuyor olabilir.</string>
-    <string name="site_issuer">Sertifika: %1$s</string>
     <string name="site_blocked">Bu sayfada %1$d reklam ve izleyici engellendi</string>
     <string name="site_info">Site bilgisi</string>
     <string name="find_in_page">Sayfada bul</string>
@@ -37,11 +32,8 @@
     <string name="translate_fail">Çevrilemedi</string>
     <string name="site_perms">İzinler</string>
     <string name="perm_none">Hiçbir izin verilmedi</string>
-    <string name="perm_ask">Her seferinde sorulur: dosya indirme, başka uygulama açma</string>
-    <string name="perm_blocked">Engelli: konum, kamera, mikrofon, bildirim, açılır pencere, dosya yükleme</string>
     <string name="perm_tried">Bu site %1$s istedi, engellendi</string>
     <string name="perm_redirect">Bu site seni %1$s sitesine göndermek istedi, durduruldu</string>
-    <string name="perm_guard">%1$d bilinen tehlikeli siteyle karşılaştırıldı</string>
     <string name="perm_camera">kamerayı</string>
     <string name="perm_mic">mikrofonu</string>
     <string name="perm_location">konumunu</string>

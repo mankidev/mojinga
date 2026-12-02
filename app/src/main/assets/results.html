@@ -185,16 +185,44 @@ main.vids { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px
 <div class="sheet" id="sheet"></div>
 <script>
 (function () {
-  var tr = (navigator.language || "").toLowerCase().indexOf("tr") === 0;
-  var L = tr ? {
-    visit: "Siteyi aç", openImg: "Görseli aç", reverse: "%s ile görselle ara", similar: "Benzer görseller", related: "Benzer aramalar", web: "Tümü", forums: "Forumlar", images: "Görseller", videos: "Videolar", none: "Sonuç yok", wait: "Aranıyor",
-    found: "Bulan motorlar", boost: "Bu siteyi öne çıkar", demote: "Bu siteyi geri it", block: "Bu siteyi engelle",
-    copy: "Bağlantıyı kopyala", copied: "Kopyalandı", verify: "Doğrula"
-  } : {
-    visit: "Visit site", openImg: "Open image", reverse: "Search this image on %s", similar: "Similar images", related: "Related searches", web: "All", forums: "Forums", images: "Images", videos: "Videos", none: "No results", wait: "Searching",
-    found: "Found by", boost: "Boost this site", demote: "Push this site down", block: "Block this site",
-    copy: "Copy link", copied: "Copied", verify: "Verify"
+  var LS = {
+    tr: {
+      visit: "Siteyi aç", openImg: "Görseli aç", reverse: "%s ile görselle ara", similar: "Benzer görseller", related: "Benzer aramalar", web: "Tümü", forums: "Forumlar", images: "Görseller", videos: "Videolar", none: "Sonuç yok", wait: "Aranıyor",
+      found: "Bulan motorlar", boost: "Bu siteyi öne çıkar", demote: "Bu siteyi geri it", block: "Bu siteyi engelle",
+      copy: "Bağlantıyı kopyala", copied: "Kopyalandı", verify: "Doğrula"
+    },
+    en: {
+      visit: "Visit site", openImg: "Open image", reverse: "Search this image on %s", similar: "Similar images", related: "Related searches", web: "All", forums: "Forums", images: "Images", videos: "Videos", none: "No results", wait: "Searching",
+      found: "Found by", boost: "Boost this site", demote: "Push this site down", block: "Block this site",
+      copy: "Copy link", copied: "Copied", verify: "Verify"
+    },
+    de: {
+      visit: "Website öffnen", openImg: "Bild öffnen", reverse: "Bild mit %s suchen", similar: "Ähnliche Bilder", related: "Ähnliche Suchen", web: "Alle", forums: "Foren", images: "Bilder", videos: "Videos", none: "Keine Ergebnisse", wait: "Suche läuft",
+      found: "Gefunden von", boost: "Diese Website hochstufen", demote: "Diese Website herabstufen", block: "Diese Website blockieren",
+      copy: "Link kopieren", copied: "Kopiert", verify: "Bestätigen"
+    },
+    fr: {
+      visit: "Ouvrir le site", openImg: "Ouvrir l'image", reverse: "Rechercher cette image sur %s", similar: "Images similaires", related: "Recherches associées", web: "Tout", forums: "Forums", images: "Images", videos: "Vidéos", none: "Aucun résultat", wait: "Recherche",
+      found: "Trouvé par", boost: "Mettre ce site en avant", demote: "Reléguer ce site", block: "Bloquer ce site",
+      copy: "Copier le lien", copied: "Copié", verify: "Vérifier"
+    },
+    es: {
+      visit: "Abrir sitio", openImg: "Abrir imagen", reverse: "Buscar esta imagen en %s", similar: "Imágenes similares", related: "Búsquedas relacionadas", web: "Todo", forums: "Foros", images: "Imágenes", videos: "Vídeos", none: "Sin resultados", wait: "Buscando",
+      found: "Encontrado por", boost: "Destacar este sitio", demote: "Bajar este sitio", block: "Bloquear este sitio",
+      copy: "Copiar enlace", copied: "Copiado", verify: "Verificar"
+    },
+    pt: {
+      visit: "Abrir site", openImg: "Abrir imagem", reverse: "Pesquisar esta imagem no %s", similar: "Imagens semelhantes", related: "Pesquisas relacionadas", web: "Tudo", forums: "Fóruns", images: "Imagens", videos: "Vídeos", none: "Nenhum resultado", wait: "Pesquisando",
+      found: "Encontrado por", boost: "Destacar este site", demote: "Rebaixar este site", block: "Bloquear este site",
+      copy: "Copiar link", copied: "Copiado", verify: "Verificar"
+    },
+    ru: {
+      visit: "Открыть сайт", openImg: "Открыть изображение", reverse: "Искать изображение в %s", similar: "Похожие изображения", related: "Похожие запросы", web: "Все", forums: "Форумы", images: "Картинки", videos: "Видео", none: "Ничего не найдено", wait: "Поиск",
+      found: "Нашли", boost: "Поднять этот сайт", demote: "Опустить этот сайт", block: "Заблокировать этот сайт",
+      copy: "Копировать ссылку", copied: "Скопировано", verify: "Подтвердить"
+    }
   };
+  var L = LS[(navigator.language || "").toLowerCase().slice(0, 2)] || LS.en;
   var MASCOT = '<svg viewBox="0 0 24 24"><path d="M7.53 7.01A7.8 7.8 0 1 0 16.47 7.01"/><path d="M4.87 10.23A2.2 2.2 0 1 0 4.26 14.37" fill="currentColor"/><path d="M19.13 10.23A2.2 2.2 0 1 1 19.74 14.37" fill="currentColor"/><path d="M12 11.36A2.7 2.7 0 1 0 9.25 15.28A2.8 2.8 0 0 0 14.75 15.28A2.7 2.7 0 1 0 12 11.36Z"/><path d="M12 8C11.7 6 12.5 4.4 14.6 3.9"/></svg>';
   var I = {
     globe: '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="M12 2a14.5 14.5 0 0 0 0 20 14.5 14.5 0 0 0 0-20"/><path d="M2 12h20"/></svg>',

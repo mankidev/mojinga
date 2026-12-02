@@ -36,4 +36,4 @@ def main(out):
 
 
 if __name__ == "__main__":
-    main(sys.argv[1] if len(sys.argv) > 1 else "assets/block")
+    main(sys.argv[1] if len(sys.argv) > 1 else "app/src/main/assets/block")

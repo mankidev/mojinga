@@ -28,7 +28,7 @@ p { color: #8a97b8; font: 15px system-ui, sans-serif; text-align: center; paddin
   img.onerror = function () {
     img.remove();
     var p = document.createElement("p");
-    p.textContent = (navigator.language || "").toLowerCase().indexOf("tr") === 0 ? "Görsel yüklenemedi" : "Image could not be loaded";
+    p.textContent = {tr: "Görsel yüklenemedi", de: "Bild konnte nicht geladen werden", fr: "Impossible de charger l'image", es: "No se pudo cargar la imagen", pt: "Não foi possível carregar a imagem", ru: "Не удалось загрузить изображение"}[(navigator.language || "").toLowerCase().slice(0, 2)] || "Image could not be loaded";
     document.body.appendChild(p);
   };
   img.src = u;
