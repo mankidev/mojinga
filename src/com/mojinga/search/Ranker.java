@@ -1,0 +1,545 @@
+package com.mojinga.search;
+
+import com.mojinga.engine.Engine;
+
+import java.text.Normalizer;
+import java.util.ArrayList;
+import java.util.Collection;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Set;
+
+public final class Ranker {
+    private static final double POSITION_DAMP = 8;
+    private static final int PER_HOST = 2;
+    private static final java.util.regex.Pattern DEAD = java.util.regex.Pattern.compile(
+            "(?i)(page not found|404 not found|^404\\b|sayfa bulunamad|bulunamadı \\| 404|お探しのページは見つかりませんでした|ページが見つかりません)");
+    private static final Set<String> ADULT_QUERY = Set.of("porn", "porno", "porns", "xxx", "sex", "nsfw", "hentai", "nude",
+            "nudes", "naked", "fuck", "fucking", "erotic", "erotica", "fetish", "seks", "sikis", "pornosu", "pornolari");
+    private static final java.util.regex.Pattern ADULT_SIGN = java.util.regex.Pattern.compile(
+            "porn|xxx|sex|nsfw|hentai|nude|naked|fuck|erotic|fetish|milf|onlyfans|boob|tits|pussy|cock|dick|cum|horny|slut"
+            + "|bdsm|kink|escort|18\\+|adult|nackt|sikis|seks|rule34|r34|jav|doujin|ecchi|lewd|camgirl|stripchat|chaturbate");
+    private static volatile Set<String> adultSites = java.util.Collections.emptySet();
+
+    public static void loadAdultSites(java.io.InputStream in) throws java.io.IOException {
+        Set<String> out = new java.util.HashSet<>();
+        try (java.io.BufferedReader r = new java.io.BufferedReader(new java.io.InputStreamReader(in, java.nio.charset.StandardCharsets.UTF_8))) {
+            for (String line; (line = r.readLine()) != null; ) {
+                line = line.trim();
+                if (!line.isEmpty()) out.add(line);
+            }
+        }
+        adultSites = out;
+    }
+
+    private static boolean adultSite(String host) {
+        if (host == null) return false;
+        String h = host.toLowerCase(java.util.Locale.ROOT);
+        Set<String> set = adultSites;
+        while (true) {
+            if (set.contains(h)) return true;
+            int dot = h.indexOf('.');
+            if (dot < 0 || h.indexOf('.', dot + 1) < 0) return false;
+            h = h.substring(dot + 1);
+        }
+    }
+
+    private static final Set<String> WEAK_INDEX = Set.of("brave", "mojeek", "mwmbl");
+    private static final Set<String> LANG_JUDGES = Set.of("google", "bing", "ddg", "yandex");
+    private static final java.util.regex.Pattern FARM_PATH = java.util.regex.Pattern.compile("^/(story|listings?|post|blog)\\d{5,}(/|$)");
+    private static final java.util.regex.Pattern FARM_LABEL = java.util.regex.Pattern.compile("^[a-z]{4,}\\d{3,}$");
+    private static final Set<String> GENERIC = Set.of("https", "http", "html", "official", "home", "page", "site",
+            "website", "resmi", "sayfa", "sayfasi", "with", "from", "that", "this", "your", "daha", "fazlasi", "veya",
+            "read", "more", "followers", "following", "follower", "photos", "videos", "views", "subscribers", "posts", "reels",
+            "takipci", "takip", "abone", "goruntulenme", "gonderi", "profile", "profil", "channel", "kanal",
+            "discover", "friends", "likes", "comments", "instagram", "twitch", "youtube", "facebook", "twitter", "tiktok",
+            "reddit", "steam", "threads", "linkedin", "pinterest");
+    private static final int TOPIC_WORDS = 8;
+
+    public static volatile String lastTopic;
+    public static volatile List<String> lastTopicWords;
+    public static volatile boolean topics = true;
+    private static final Set<String> STOP = new HashSet<>(java.util.Arrays.asList(
+            "the", "a", "an", "of", "to", "in", "for", "and", "or", "on", "is", "how", "what",
+            "ve", "bir", "bu", "ile", "için", "icin", "nasıl", "nasil", "ne", "nedir", "mi", "mı"));
+
+    private final Map<String, Engine> engines = new HashMap<>();
+
+    public Ranker(Collection<Engine> list) {
+        for (Engine e : list) engines.put(e.id, e);
+    }
+
+    public List<Result> merge(Collection<List<Hit>> batches) {
+        Map<String, Result> byKey = new LinkedHashMap<>();
+        for (List<Hit> batch : batches) {
+            for (Hit h : batch) {
+                String k = Sites.key(h.url);
+                Result r = byKey.get(k);
+                if (r == null) {
+                    r = new Result(h);
+                    byKey.put(k, r);
+                }
+                r.absorb(h);
+            }
+        }
+        List<Result> out = new ArrayList<>(byKey.values());
+        for (Result r : out) r.kind = Sites.classify(r.url, r.title);
+        return out;
+    }
+
+    public interface Rules {
+        double factor(String host);
+    }
+
+    public List<Result> rank(Query q, List<Result> results, double indie) {
+        return rank(q, results, indie, null);
+    }
+
+    public List<Result> rank(Query q, List<Result> results, double indie, Rules rules) {
+        return rank(q, results, indie, rules, false);
+    }
+
+    public List<Result> rank(Query q, List<Result> results, double indie, Rules rules, boolean mainstreamLive) {
+        double s = Math.max(0, Math.min(1, indie));
+        Ops ops = Ops.parse(q.text);
+        List<String> texts = new ArrayList<>();
+        for (Result r : results) texts.add(r.title + " " + r.snippet + " " + r.url);
+        List<String> terms = correct(ops.terms, texts);
+        String whole = String.join(" ", terms);
+        List<Result> pool = new ArrayList<>();
+        List<Double> rules0 = new ArrayList<>();
+        boolean adultQuery = false;
+        for (String t : terms) if (ADULT_QUERY.contains(t)) adultQuery = true;
+        for (Result r : results) {
+            double rule = rules == null ? 1 : rules.factor(r.host);
+            if (rule <= 0) continue;
+            double cover = coverage(r, terms);
+            if (cover == 0 || terms.size() >= 2 && cover < 0.34) continue;
+            if (!ops.accepts(r.title, r.snippet, r.url, r.host)) continue;
+            if (farm(r) || DEAD.matcher(r.title).find()) continue;
+            if (adultQuery && !adultSite(r.host) && !ADULT_SIGN.matcher(fold(r.title + " " + r.snippet + " " + r.url)).find()) continue;
+            pool.add(r);
+            rules0.add(rule);
+        }
+        Map<String, Double> idf = new HashMap<>();
+        for (String t : terms) {
+            int df = 0;
+            for (Result r : pool) if (t.length() <= 3 ? word(fold(r.title + " " + r.snippet), t) : fold(r.title + " " + r.snippet).contains(t)) df++;
+            idf.put(t, Math.log(1 + (pool.size() - df + 0.5) / (df + 0.5)));
+        }
+        List<Result> kept = new ArrayList<>();
+        for (int i = 0; i < pool.size(); i++) {
+            Result r = pool.get(i);
+            double rel = relevance(r, terms, idf, whole);
+            r.score = score(r, rel, s, mainstreamLive) * rules0.get(i);
+            kept.add(r);
+        }
+        List<String> topicWords = topic(kept, terms);
+        boolean trQuery = q.turkish();
+        String name = squash(String.join("", terms));
+        String site = navSite(kept, terms, name);
+        if (site != null) {
+            StringBuilder own = new StringBuilder();
+            for (Result r : kept) {
+                if (!label(r.host).equals(name)) continue;
+                r.score *= home(r.url) ? 5 : 1.6;
+                own.append(r.title).append(' ').append(r.snippet).append(' ');
+            }
+            if (Lang.detect(own.toString()).equals("tr")) trQuery = true;
+            if (topicWords != null && siteFamilies(kept, name) >= 2) {
+                kept.removeIf(r -> !label(r.host).equals(name) && !aboutSite(r, site, name, topicWords));
+            }
+        }
+        kept.sort((a, b) -> Double.compare(b.score, a.score));
+        List<Result> strong = new ArrayList<>();
+        List<Result> weak = new ArrayList<>();
+        String mainLang = mainLang(kept);
+        for (Result r : kept) {
+            if (foreign(r, mainLang) && r.found.size() < 2) continue;
+            boolean offLang = !trQuery && Lang.detect(r.title + " " + r.snippet).equals("tr");
+            (weakOnly(r) && !titled(r, terms) || foreign(r, mainLang) || offLang ? weak : strong).add(r);
+        }
+        List<Result> out = spread(strong, squash(fold(whole)));
+        out.addAll(weak);
+        return out;
+    }
+
+    private static double relevance(Result r, List<String> terms, Map<String, Double> idf, String whole) {
+        if (terms.isEmpty()) return 1;
+        String title = fold(r.title);
+        String snippet = fold(r.snippet);
+        String url = fold(r.url);
+        String titleSq = squash(title);
+        String snippetSq = squash(snippet);
+        String urlSq = squash(url);
+        double got = 0, max = 0;
+        for (String t : terms) {
+            double w = 0.25 + idf.get(t);
+            max += w;
+            double hit = 0;
+            if (has(title, titleSq, t)) hit += 0.6;
+            if (t.length() > 3 && snippet.contains(t)) hit += snippet.indexOf(t) != snippet.lastIndexOf(t) ? 0.3 : 0.22;
+            else if (has(snippet, snippetSq, t)) hit += 0.22;
+            if (has(url, urlSq, t)) hit += 0.1;
+            got += w * Math.min(1, hit);
+        }
+        double rel = max == 0 ? 1 : got / max;
+        if (terms.size() >= 2) {
+            String flat = title.replaceAll("[^\\p{L}\\p{N}]+", " ");
+            String flatSnippet = snippet.replaceAll("[^\\p{L}\\p{N}]+", " ");
+            boolean phrasal = false;
+            for (String t : terms) if (t.length() <= 3 && !t.chars().allMatch(Character::isDigit)) phrasal = true;
+            if (flat.contains(whole)) rel = Math.min(1, rel * 1.2);
+            else if (flatSnippet.contains(whole)) rel = Math.min(1, rel * 1.08);
+            else if (phrasal && !urlSq.contains(squash(whole))) rel *= 0.7;
+        }
+        return rel;
+    }
+
+    private double score(Result r, double rel, double s, boolean mainstreamLive) {
+        double base = 0;
+        int independent = 0;
+        boolean indieIndex = false;
+        for (Map.Entry<String, Integer> f : r.found.entrySet()) {
+            Engine e = engines.get(f.getKey());
+            double w = e == null ? 0.5 : e.weight;
+            base += w / (POSITION_DAMP + f.getValue());
+            if (e != null && e.ownIndex) {
+                independent++;
+                if (!WEAK_INDEX.contains(e.id)) indieIndex = true;
+            }
+        }
+        double agree = 1 + 0.35 * Math.max(0, independent - 1) + 0.15 * Math.max(0, r.found.size() - 1);
+        double m = agree * (0.25 + 0.75 * rel);
+
+        double pull = r.kind == Sites.Kind.SEO ? Math.min(1, s * 2) : s;
+        m *= 1 - pull * (1 - penalty(r.kind));
+        m *= 1 + s * bonus(r.kind);
+        if (indieIndex) m *= 1 + 0.4 * s;
+        boolean mainstream = r.found.containsKey("bing") || r.found.containsKey("ddg") || r.found.containsKey("google");
+        if (mainstreamLive && !mainstream && indieIndex) m *= 1 + 0.3 * s;
+        return base * m;
+    }
+
+    private static String navSite(List<Result> pool, List<String> terms, String name) {
+        if (terms.isEmpty() || terms.size() > 2 || name.length() < 5) return null;
+        for (Result r : pool) if (r.host != null && label(r.host).equals(name)) return r.host.replaceFirst("^www\\.", "");
+        return null;
+    }
+
+    private static int siteFamilies(List<Result> pool, String name) {
+        Set<String> fam = new HashSet<>();
+        for (Result r : pool) {
+            if (r.host == null || !label(r.host).equals(name)) continue;
+            for (String id : r.found.keySet()) if (!WEAK_INDEX.contains(id)) fam.add(family(id));
+        }
+        return fam.size();
+    }
+
+    private static boolean home(String url) {
+        try {
+            java.net.URI u = java.net.URI.create(url);
+            String path = u.getRawPath();
+            return (path == null || path.isEmpty() || path.equals("/")) && u.getRawQuery() == null;
+        } catch (IllegalArgumentException e) {
+            return false;
+        }
+    }
+
+    private static boolean aboutSite(Result r, String site, String name, List<String> topic) {
+        if (fold(r.title + " " + r.snippet + " " + r.url).contains(site)) return true;
+        Set<String> fam = new HashSet<>();
+        for (String id : r.found.keySet()) if (!WEAK_INDEX.contains(id)) fam.add(family(id));
+        if (fam.size() >= 2) return true;
+        if (!squash(fold(r.title + " " + r.snippet)).contains(name)) return false;
+        return topicHits(r, topic) > 0;
+    }
+
+    private static int topicHits(Result r, List<String> topic) {
+        Set<String> have = words(r.title + " " + r.snippet + " " + r.url, java.util.Collections.emptyList(), "");
+        int hit = 0;
+        for (String w : topic) {
+            String stem = w.length() > 5 ? w.substring(0, 5) : w;
+            for (String h : have) {
+                if (h.startsWith(stem)) {
+                    hit++;
+                    break;
+                }
+            }
+        }
+        return hit;
+    }
+
+    private static List<String> topic(List<Result> pool, List<String> terms) {
+        lastTopic = null;
+        lastTopicWords = null;
+        if (!topics || terms.isEmpty() || terms.size() > 2 || pool.size() < 6) return null;
+        String name = squash(String.join("", terms));
+        List<Result> anchors = new ArrayList<>();
+        Set<String> siteLabels = new HashSet<>();
+        for (Result r : pool) {
+            Set<String> families = new HashSet<>();
+            for (Map.Entry<String, Integer> f : r.found.entrySet()) {
+                if (f.getValue() < 5 && !WEAK_INDEX.contains(f.getKey())) families.add(family(f.getKey()));
+            }
+            boolean named = name.length() >= 4 && label(r.host).equals(name);
+            if (families.size() >= 2 || named && !families.isEmpty()) anchors.add(r);
+            if (named && !families.isEmpty()) siteLabels.add(name);
+        }
+        if (anchors.isEmpty()) return null;
+        Map<String, Integer> df = new HashMap<>();
+        for (Result a : anchors) for (String w : words(a.title + " " + a.snippet, terms, name)) df.merge(w, 1, Integer::sum);
+        int need = anchors.size() >= 3 ? 2 : 1;
+        List<String> topic = new ArrayList<>();
+        for (Map.Entry<String, Integer> e : df.entrySet()) if (e.getValue() >= need) topic.add(e.getKey());
+        topic.sort((a, b) -> df.get(b).equals(df.get(a)) ? Integer.compare(b.length(), a.length()) : Integer.compare(df.get(b), df.get(a)));
+        if (topic.size() > TOPIC_WORDS) topic = new ArrayList<>(topic.subList(0, TOPIC_WORDS));
+        if (topic.size() < 2) return null;
+        Set<Result> anchored = new HashSet<>(anchors);
+        for (Result r : pool) {
+            if (anchored.contains(r) || siteLabels.contains(label(r.host))) {
+                r.score *= 1.15;
+                continue;
+            }
+            int hit = topicHits(r, topic);
+            r.score *= hit == 0 ? 0.7 : 1 + 0.1 * Math.min(hit, 3);
+        }
+        StringBuilder from = new StringBuilder();
+        for (Result a : anchors) from.append(from.length() == 0 ? "" : ",").append(a.host);
+        lastTopic = String.join(" ", topic) + " (from " + from + ")";
+        lastTopicWords = new ArrayList<>(topic);
+        return topic;
+    }
+
+    static Set<String> words(String text, List<String> terms, String name) {
+        Set<String> out = new HashSet<>();
+        for (String w : fold(text).split("[^\\p{L}\\p{N}]+")) {
+            if (w.length() < 4 || STOP.contains(w) || GENERIC.contains(w) || w.chars().allMatch(Character::isDigit)) continue;
+            if (!name.isEmpty() && (w.contains(name) || name.contains(w))) continue;
+            boolean term = false;
+            for (String t : terms) if (w.contains(t)) term = true;
+            if (!term) out.add(w);
+        }
+        return out;
+    }
+
+    private static String family(String engine) {
+        if (engine.equals("ddg")) return "bing";
+        return engine;
+    }
+
+    static String label(String host) {
+        String[] p = host.split("\\.");
+        int n = p.length;
+        if (n < 2) return host;
+        boolean second = n >= 3 && p[n - 1].length() == 2 && p[n - 2].matches("co|com|net|org|gov|edu|ac|gen|web|bel|biz|info|tv");
+        return second ? p[n - 3] : p[n - 2];
+    }
+
+    static boolean farm(Result r) {
+        try {
+            java.net.URI u = java.net.URI.create(r.url);
+            String path = u.getRawPath() == null ? "" : u.getRawPath();
+            if (FARM_PATH.matcher(path).find()) return true;
+            String host = u.getHost() == null ? "" : u.getHost();
+            String[] labels = host.split("\\.");
+            return labels.length >= 3 && FARM_LABEL.matcher(labels[0]).matches();
+        } catch (IllegalArgumentException e) {
+            return false;
+        }
+    }
+
+    private static String mainLang(List<Result> kept) {
+        Map<String, Integer> votes = new HashMap<>();
+        int n = 0;
+        for (Result r : kept) {
+            if (!judged(r)) continue;
+            votes.merge(Lang.detect(r.title + " " + r.snippet), 1, Integer::sum);
+            if (++n >= 30) break;
+        }
+        if (n < 6) return null;
+        for (Map.Entry<String, Integer> e : votes.entrySet()) if (e.getValue() * 10 >= n * 7) return e.getKey();
+        return null;
+    }
+
+    private static boolean judged(Result r) {
+        for (String id : r.found.keySet()) if (LANG_JUDGES.contains(id)) return true;
+        return false;
+    }
+
+    private static boolean foreign(Result r, String mainLang) {
+        return mainLang != null && !judged(r) && !Lang.detect(r.title + " " + r.snippet).equals(mainLang);
+    }
+
+    private static boolean weakOnly(Result r) {
+        for (String id : r.found.keySet()) if (!WEAK_INDEX.contains(id)) return false;
+        return !r.found.isEmpty();
+    }
+
+    private static boolean titled(Result r, List<String> terms) {
+        if (terms.isEmpty()) return true;
+        String title = fold(r.title);
+        String titleSq = squash(title);
+        for (String t : terms) if (has(title, titleSq, t)) return true;
+        return false;
+    }
+
+    private static double penalty(Sites.Kind k) {
+        switch (k) {
+            case SEO: return 0.25;
+            case PLATFORM: return 0.35;
+            case NEWS: return 0.8;
+            default: return 1;
+        }
+    }
+
+    private static double bonus(Sites.Kind k) {
+        switch (k) {
+            case SMALL: return 0.6;
+            case FORUM: return 0.7;
+            case BLOG: return 0.6;
+            case WIKI: return 0.2;
+            default: return 0;
+        }
+    }
+
+    private static double coverage(Result r, List<String> terms) {
+        if (terms.isEmpty()) return 1;
+        String hay = fold(r.title + " " + r.snippet + " " + r.url);
+        String squashed = squash(hay);
+        int hit = 0;
+        for (String t : terms) if (t.length() <= 3 ? word(hay, t) : hay.contains(t) || squashed.contains(t)) hit++;
+        return hit / (double) terms.size();
+    }
+
+    public static List<String> correct(List<String> terms, List<String> texts) {
+        if (terms.isEmpty() || texts.isEmpty()) return terms;
+        List<String> folded = new ArrayList<>();
+        for (String t : texts) folded.add(fold(t == null ? "" : t));
+        List<String> out = new ArrayList<>(terms);
+        for (int i = 0; i < out.size(); i++) {
+            String t = out.get(i);
+            if (t.length() < 5 || t.chars().allMatch(Character::isDigit)) continue;
+            int exact = 0;
+            for (String f : folded) if (f.contains(t) || squash(f).contains(t)) exact++;
+            if (exact * 10 >= folded.size()) continue;
+            Map<String, Integer> votes = new HashMap<>();
+            for (String f : folded) {
+                java.util.Set<String> mine = new java.util.HashSet<>();
+                for (String w : f.split("[^\\p{L}\\p{N}]+")) {
+                    if (Math.abs(w.length() - t.length()) <= 2 && close(t, w)) mine.add(w);
+                }
+                for (String w : mine) votes.merge(w, 1, Integer::sum);
+            }
+            String best = null;
+            int top = 0;
+            for (Map.Entry<String, Integer> e : votes.entrySet()) {
+                if (e.getValue() > top) {
+                    top = e.getValue();
+                    best = e.getKey();
+                }
+            }
+            if (best != null && top > exact && top >= 2 && top * 5 >= folded.size()) out.set(i, best);
+        }
+        return out;
+    }
+
+    static boolean close(String a, String b) {
+        if (a.equals(b)) return false;
+        int limit = a.length() >= 8 ? 2 : 1;
+        int[] prev = new int[b.length() + 1];
+        for (int j = 0; j <= b.length(); j++) prev[j] = j;
+        for (int i = 1; i <= a.length(); i++) {
+            int[] cur = new int[b.length() + 1];
+            cur[0] = i;
+            int low = cur[0];
+            for (int j = 1; j <= b.length(); j++) {
+                int sub = prev[j - 1] + (a.charAt(i - 1) == b.charAt(j - 1) ? 0 : 1);
+                cur[j] = Math.min(sub, Math.min(prev[j] + 1, cur[j - 1] + 1));
+                low = Math.min(low, cur[j]);
+            }
+            if (low > limit) return false;
+            prev = cur;
+        }
+        return prev[b.length()] <= limit;
+    }
+
+    static String squash(String folded) {
+        return folded.replaceAll("[^\\p{L}\\p{N}]+", "");
+    }
+
+    private static boolean has(String text, String squashed, String t) {
+        if (t.length() <= 3) return word(text, t);
+        return text.contains(t) || t.length() >= 5 && squashed.contains(t);
+    }
+
+    static boolean word(String text, String t) {
+        int from = 0;
+        while (true) {
+            int i = text.indexOf(t, from);
+            if (i < 0) return false;
+            int end = i + t.length();
+            boolean left = i == 0 || !Character.isLetterOrDigit(text.charAt(i - 1));
+            boolean right = end >= text.length() || !Character.isLetterOrDigit(text.charAt(end));
+            if (left && right) return true;
+            from = i + 1;
+        }
+    }
+
+    static List<String> terms(String q) {
+        List<String> out = new ArrayList<>();
+        for (String w : fold(q).split("[^\\p{L}\\p{N}]+")) {
+            if (w.length() < 2 || STOP.contains(w)) continue;
+            out.add(w);
+        }
+        return out;
+    }
+
+    static String fold(String s) {
+        String lower = s.toLowerCase(Locale.ROOT).replace('ı', 'i');
+        return Normalizer.normalize(lower, Normalizer.Form.NFD).replaceAll("\\p{M}+", "");
+    }
+
+    private static List<Result> spread(List<Result> sorted, String subject) {
+        Map<String, List<Result>> byHost = new LinkedHashMap<>();
+        for (Result r : sorted) byHost.computeIfAbsent(r.host == null ? "" : r.host.replaceFirst("^www\\.", ""), k -> new ArrayList<>()).add(r);
+        Set<Result> top = new HashSet<>();
+        Set<Result> late = new HashSet<>();
+        for (Map.Entry<String, List<Result>> e : byHost.entrySet()) {
+            if (about(e.getKey(), subject)) {
+                top.addAll(e.getValue());
+                continue;
+            }
+            List<Result> named = new ArrayList<>();
+            List<Result> other = new ArrayList<>();
+            for (Result r : e.getValue()) (named(r, subject) ? named : other).add(r);
+            int room = PER_HOST;
+            for (Result r : named) if (room > 0) { top.add(r); room--; }
+            for (Result r : other) if (room > 0) { top.add(r); room--; }
+            for (int i = 0; i < named.size() && i < PER_HOST * 3; i++) if (!top.contains(named.get(i))) late.add(named.get(i));
+        }
+        List<Result> head = new ArrayList<>();
+        List<Result> tail = new ArrayList<>();
+        for (Result r : sorted) {
+            if (top.contains(r)) head.add(r);
+            else if (late.contains(r)) tail.add(r);
+        }
+        head.addAll(tail);
+        return head;
+    }
+
+    private static boolean named(Result r, String subject) {
+        return subject.length() >= 4 && r.title != null && squash(fold(r.title)).contains(subject);
+    }
+
+    private static boolean about(String host, String subject) {
+        int dot = host.indexOf('.');
+        String label = squash(fold(dot < 0 ? host : host.substring(0, dot)));
+        if (label.length() < 4 || subject.length() < 4) return false;
+        return subject.contains(label) || label.contains(subject);
+    }
+}

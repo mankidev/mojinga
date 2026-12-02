@@ -1,0 +1,30 @@
+Mojinga
+Copyright (C) 2026 Mojinga contributors
+Licensed under the GNU General Public License v3.0 or later. See LICENSE.
+
+Mojinga bundles or builds on the following third-party work.
+
+Java libraries (libs/)
+- jsoup 1.22.2 - MIT - https://jsoup.org
+- nanojson - MIT or Apache-2.0 - https://github.com/mmastrac/nanojson
+
+Scripts (assets/)
+- autoconsent 18.16.0 by DuckDuckGo - MPL-2.0 - https://github.com/duckduckgo/autoconsent
+  The minified file is assets/autoconsent.js, its license is assets/licenses/autoconsent-MPL-2.0.txt.
+
+Lists (assets/)
+- assets/block/ads.txt and assets/block/trackers.txt are domain rules taken from EasyList
+  and EasyPrivacy - GPL-3.0-or-later or CC BY-SA 3.0 - https://easylist.to
+- assets/adult_sites.txt is the overlap of the Tranco top sites list (https://tranco-list.eu)
+  and the adult category of the UT1 blacklists, Universite Toulouse Capitole
+  (https://dsi.ut-capitole.fr/blacklists/) - CC BY-SA 4.0. The file is shared under the same license.
+
+Downloaded at run time, not bundled
+- URLhaus and phishing filter domain lists by malware-filter - https://gitlab.com/malware-filter
+- Phishing Army blocklist - https://phishing.army
+
+Icons
+- Lucide - ISC - https://lucide.dev
+
+Search engine logos in assets/engines/ belong to their owners and are shown only to label
+which engine returned a result. Mojinga is not affiliated with any of these search engines.

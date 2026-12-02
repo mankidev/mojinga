@@ -1,0 +1,716 @@
+package com.mojinga.ui;
+
+import android.content.Context;
+import android.net.Uri;
+import android.util.LruCache;
+import android.webkit.WebResourceResponse;
+
+import com.grack.nanojson.JsonStringWriter;
+import com.grack.nanojson.JsonWriter;
+import com.mojinga.engine.Engine;
+import com.mojinga.search.Hit;
+import com.mojinga.search.Http;
+import com.mojinga.search.Job;
+import com.mojinga.search.Meta;
+import com.mojinga.search.Result;
+
+import org.jsoup.Jsoup;
+import org.jsoup.nodes.Document;
+import org.jsoup.nodes.Element;
+
+import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
+import java.io.IOException;
+import java.io.InputStream;
+import java.nio.charset.StandardCharsets;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Set;
+
+final class Local {
+    static final String HOST = "mojinga.local";
+    static final String BASE = "https://" + HOST + "/";
+    private static final int MAX_RESULTS = 400;
+    private static final long POLL_MS = 6000;
+
+    private final Context ctx;
+    private final Meta meta;
+    private final Http http;
+    private final Prefs prefs;
+    private final Map<String, Job> jobs = new LinkedHashMap<String, Job>(8, 0.75f, true) {
+        @Override
+        protected boolean removeEldestEntry(Map.Entry<String, Job> eldest) {
+            return size() > 24;
+        }
+    };
+    private final LruCache<String, byte[]> icons = new LruCache<>(300);
+    private final Http iconHttp = new Http(null, 2500);
+
+    Local(Context ctx, Meta meta, Http http, Prefs prefs) {
+        this.ctx = ctx.getApplicationContext();
+        this.meta = meta;
+        this.http = http;
+        this.prefs = prefs;
+    }
+
+    static boolean owns(Uri uri) {
+        return uri != null && HOST.equals(uri.getHost());
+    }
+
+    static String searchUrl(String query, String tab) {
+        return BASE + "search?q=" + Uri.encode(query) + (tab == null || tab.equals("web") ? "" : "&tab=" + tab);
+    }
+
+    static String queryOf(String url) {
+        if (url == null || !url.startsWith(BASE + "search")) return null;
+        return Uri.parse(url).getQueryParameter("q");
+    }
+
+    synchronized void retry(String engineId) {
+        for (Job j : jobs.values()) j.retry(engineId);
+    }
+
+    synchronized void dropJobs() {
+        jobs.clear();
+        meta.forget();
+    }
+
+    synchronized void forget() {
+        jobs.clear();
+        icons.evictAll();
+    }
+
+    WebResourceResponse handle(Uri uri) {
+        String path = uri.getPath() == null ? "/" : uri.getPath();
+        try {
+            switch (path) {
+                case "/":
+                case "":
+                    return page("home.html");
+                case "/search":
+                    early(uri);
+                    return page("results.html");
+                case "/view":
+                    return page("view.html");
+                case "/api/state":
+                    return state(uri);
+                case "/api/pref":
+                    return pref(uri);
+                case "/api/site":
+                    return site(uri);
+                case "/api/debug":
+                    return debug(uri);
+                case "/api/prefetch":
+                    prefetch(uri.getQueryParameter("q"));
+                    return respond("application/json", "{}".getBytes(StandardCharsets.UTF_8), 200, "OK");
+                case "/api/icon":
+                    return icon(uri.getQueryParameter("h"));
+                case "/api/bench":
+                    return bench(uri);
+                case "/api/thumb":
+                    return thumb(uri.getQueryParameter("u"));
+                default:
+                    if (path.matches("/engines/[a-z]{2,12}\\.png")) return asset(path.substring(1), "image/png");
+                    return status(404, "Not Found");
+            }
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            return status(503, "Interrupted");
+        } catch (IOException e) {
+            return status(500, "Error");
+        }
+    }
+
+    private WebResourceResponse asset(String name, String mime) {
+        try (InputStream in = ctx.getAssets().open(name)) {
+            return respond(mime, read(in), 200, "OK");
+        } catch (IOException e) {
+            return status(404, "Not Found");
+        }
+    }
+
+    private WebResourceResponse page(String asset) throws IOException {
+        try (InputStream in = ctx.getAssets().open(asset)) {
+            return respond("text/html", read(in), 200, "OK");
+        }
+    }
+
+    private WebResourceResponse pref(Uri uri) {
+        String indie = uri.getQueryParameter("indie");
+        if (indie != null) {
+            try {
+                prefs.setIndie(Double.parseDouble(indie));
+            } catch (NumberFormatException ignored) {
+                return status(400, "Bad Request");
+            }
+        }
+        return respond("application/json", "{}".getBytes(StandardCharsets.UTF_8), 200, "OK");
+    }
+
+    private WebResourceResponse site(Uri uri) {
+        String host = uri.getQueryParameter("h");
+        String rule = uri.getQueryParameter("rule");
+        if (host == null || !host.matches("[a-z0-9.-]{1,253}") || rule == null
+                || !rule.matches("boost|demote|block|none")) return status(400, "Bad Request");
+        prefs.setSite(host, rule);
+        synchronized (this) {
+            for (Job j : jobs.values()) j.unfreeze();
+        }
+        return respond("application/json", "{}".getBytes(StandardCharsets.UTF_8), 200, "OK");
+    }
+
+    private volatile String lastSimilar;
+    private volatile Job.Tab lastSimilarTab = Job.Tab.IMAGES;
+    private volatile String benchOut = "";
+    private volatile Thread benchThread;
+    private static final String[] BENCH = {"sourdough starter", "bike chain cleaning", "linux backup tools",
+            "python string formatting", "kış lastiği", "pasta tarifi", "night sky camera settings", "mechanical keyboard"};
+
+    private WebResourceResponse bench(Uri uri) {
+        boolean running = benchThread != null && benchThread.isAlive();
+        if (!running && "1".equals(uri.getQueryParameter("start"))) {
+            String given = uri.getQueryParameter("q");
+            String[] queries = given == null || given.trim().isEmpty() ? BENCH : given.split(",");
+            String t = uri.getQueryParameter("tab");
+            Job.Tab tab = tabOf(t);
+            benchOut = "";
+            benchThread = new Thread(() -> runBench(queries, tab), "bench");
+            benchThread.start();
+            running = true;
+        }
+        String head = "<!doctype html><meta charset=utf-8><meta name=viewport content='width=device-width'>"
+                + (running ? "<meta http-equiv=refresh content=2>" : "")
+                + "<style>body{background:#0e1830;color:#fff;font:13px monospace;padding:12px}a{color:#cfff0d}</style><pre>";
+        String body = benchOut.isEmpty() && !running ? "<a href='/api/bench?start=1'>Testi başlat</a>" : esc(benchOut);
+        String tail = running ? "\n... sürüyor" : "\n<a href='/api/bench?start=1'>Yeniden başlat</a>";
+        return respond("text/html", (head + body + tail + "</pre>").getBytes(StandardCharsets.UTF_8), 200, "OK");
+    }
+
+    private static String esc(String s) {
+        return s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;");
+    }
+
+    private void runBench(String[] queries, Job.Tab tab) {
+        StringBuilder b = new StringBuilder();
+        String stamp = new java.text.SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.ROOT).format(new java.util.Date());
+        b.append("BENCH ").append(stamp).append(" tab=").append(tab).append(" slots=").append(http.getClass().getSimpleName()).append('\n');
+        benchOut = b.toString();
+        List<Long> firsts = new java.util.ArrayList<>(), readies = new java.util.ArrayList<>(), dones = new java.util.ArrayList<>();
+        Map<String, long[]> perEngine = new java.util.TreeMap<>();
+        for (String raw : queries) {
+            String q = raw.trim();
+            if (q.isEmpty()) continue;
+            long t0 = System.currentTimeMillis();
+            Job.saver = metered();
+            Job job = new Job(meta, http, q, tab);
+            job.startBytes = appBytes();
+            long first = -1, ready = -1, done = -1;
+            int count = 0;
+            try {
+                while (System.currentTimeMillis() - t0 < 45000) {
+                    long now = System.currentTimeMillis() - t0;
+                    count = job.ranked(prefs.indie(), prefs::siteFactor).size();
+                    if (count > 0 && first < 0) first = now;
+                    if (job.settled() && ready < 0) ready = now;
+                    if (job.done()) {
+                        done = now;
+                        break;
+                    }
+                    Thread.sleep(100);
+                }
+                Thread.sleep(1000);
+            } catch (InterruptedException e) {
+                return;
+            }
+            if (first >= 0) firsts.add(first);
+            if (ready >= 0) readies.add(ready);
+            if (done >= 0) dones.add(done);
+            b.append(String.format(Locale.ROOT, "\n%-26s ilk %5s  hazır %5s  bitti %5s  %d sonuç\n", q,
+                    ms(first), ms(ready), ms(done), count));
+            List<Meta.Status> st = new java.util.ArrayList<>(job.statuses());
+            st.sort((x, y) -> Long.compare(x.ms, y.ms));
+            for (Meta.Status s : st) {
+                b.append(String.format(Locale.ROOT, "   %-11s %5d ms  n=%-3d%s%s\n", s.engine, s.ms, s.count,
+                        s.blocked ? " ENGEL" : "", s.error != null ? " hata: " + s.error : ""));
+                long[] e = perEngine.computeIfAbsent(s.engine, k -> new long[4]);
+                e[0] += s.ms;
+                e[1]++;
+                if (s.blocked || s.error != null || s.count == 0) e[2]++;
+                e[3] = Math.max(e[3], s.ms);
+            }
+            benchOut = b.toString();
+        }
+        b.append("\nORTANCA  ilk ").append(ms(median(firsts))).append("  hazır ").append(ms(median(readies)))
+                .append("  bitti ").append(ms(median(dones))).append('\n');
+        b.append("\nMOTOR       ort ms  en kötü  sonuçsuz\n");
+        for (Map.Entry<String, long[]> e : perEngine.entrySet()) {
+            long[] v = e.getValue();
+            b.append(String.format(Locale.ROOT, "%-11s %6d  %7d  %d/%d\n", e.getKey(), v[0] / Math.max(1, v[1]), v[3], v[2], v[1]));
+        }
+        if (http instanceof Scout) {
+            b.append(((Scout) http).save("mj-" + new java.text.SimpleDateFormat("HHmmss", Locale.ROOT).format(new java.util.Date())
+                    + "-bench.txt", b.toString()));
+        }
+        benchOut = b.toString();
+    }
+
+    private static String ms(long v) {
+        return v < 0 ? "-" : String.valueOf(v);
+    }
+
+    private static long median(List<Long> v) {
+        if (v.isEmpty()) return -1;
+        List<Long> s = new java.util.ArrayList<>(v);
+        java.util.Collections.sort(s);
+        return s.get(s.size() / 2);
+    }
+
+    private static Job.Tab tabOf(String t) {
+        if ("forums".equals(t)) return Job.Tab.FORUMS;
+        if ("images".equals(t)) return Job.Tab.IMAGES;
+        if ("videos".equals(t)) return Job.Tab.VIDEOS;
+        if ("similar".equals(t)) return Job.Tab.SIMILAR;
+        return Job.Tab.WEB;
+    }
+
+    private WebResourceResponse debug(Uri uri) {
+        boolean similar = "1".equals(uri.getQueryParameter("similar"));
+        String q = similar ? lastSimilar : uri.getQueryParameter("q");
+        if (q == null) return status(similar ? 404 : 400, similar ? "No similar search yet" : "Bad Request");
+        Job.Tab tab = similar ? lastSimilarTab : tabOf(uri.getQueryParameter("tab"));
+        boolean media = tab != Job.Tab.WEB && tab != Job.Tab.FORUMS;
+        Job job;
+        synchronized (this) {
+            job = jobs.get(tab + "\n" + q.trim() + (similar ? "\nlight" : ""));
+        }
+        StringBuilder b = new StringBuilder();
+        if (similar) b.append("SIMILAR ").append(tab).append(" query=").append(q).append('\n');
+        if (job == null) {
+            b.append("no job for ").append(q).append('\n');
+        } else {
+            b.append("done=").append(job.done()).append(" settled=").append(job.settled())
+                    .append(" page=").append(job.page()).append(job.mentionSite() == null ? "" : " mentions=-site:" + job.mentionSite()).append('\n');
+            for (Meta.Status s : job.statuses()) {
+                b.append("ENGINE ").append(s.engine).append(" n=").append(s.count).append(" ms=").append(s.ms)
+                        .append(s.blocked ? " BLOCKED" : "").append(s.error != null ? " err=" + s.error : "").append('\n');
+                String note = com.mojinga.engine.Engine.note(s.engine);
+                if (note != null) b.append("  last run: ").append(note).append('\n');
+            }
+            List<Result> ranked = job.ranked(prefs.indie(), prefs::siteFactor);
+            Set<String> kept = new HashSet<>();
+            b.append("\nRANKED ").append(ranked.size()).append('\n');
+            if (!media) b.append("TOPIC ").append(job.topic() == null ? "-" : job.topic()).append('\n');
+            if (!media) {
+                b.append("NICHES ").append(job.nichesPending() ? "still loading" : String.valueOf(job.niches())).append('\n');
+                for (String line : job.nicheLog()) b.append("  ").append(line).append('\n');
+            }
+            if (job.relatedQuery() != null) b.append("RELATED last=").append(job.relatedQuery()).append('\n');
+            if (job.firstShownMs >= 0) b.append("SHOWN first results ").append(job.firstShownMs).append(" ms after the search started\n");
+            for (String p : meta.prefetched()) b.append("PREFETCH ").append(p).append('\n');
+            if (job.startBytes >= 0 && appBytes() >= 0) b.append("DATA ").append((appBytes() - job.startBytes) / 1024).append(" KB since this search started").append(Job.saver ? ", mobile data saver on" : "").append('\n');
+            for (Result r : ranked) {
+                kept.add(media && r.media != null ? r.media : r.url);
+                b.append(" + ").append(r.host).append(" | ").append(r.title);
+                if (media) {
+                    b.append("\n    page ").append(r.url).append("\n    img ").append(r.media)
+                            .append("\n    thumb ").append(r.thumb).append(" [").append(String.join(",", r.found.keySet())).append(']');
+                }
+                b.append('\n');
+            }
+            b.append(media ? "\nDROPPED\n" : "\nRAW\n");
+            for (Hit h : job.rawHits()) {
+                String host = Uri.parse(h.url == null ? "" : h.url).getHost();
+                if (media) {
+                    if (kept.contains(h.media != null ? h.media : h.url)) continue;
+                    b.append(" - ").append(h.engine).append(' ').append(h.title).append("\n    page ").append(h.url)
+                            .append("\n    thumb ").append(h.thumb).append('\n');
+                    continue;
+                }
+                b.append(kept.contains(h.url) ? " + " : " - ").append(h.engine).append(' ')
+                        .append(h.url).append(" | ").append(h.title)
+                        .append(" rule=").append(prefs.siteFactor(host == null ? "" : host)).append('\n');
+            }
+        }
+        if (http instanceof Scout) {
+            b.append("\n").append(((Scout) http).describe());
+            if ("1".equals(uri.getQueryParameter("dump"))) {
+                String stamp = new java.text.SimpleDateFormat("HHmmss", Locale.ROOT).format(new java.util.Date());
+                b.append(((Scout) http).dump());
+                b.append(((Scout) http).save("mj-" + stamp + "-debug-" + tab.name().toLowerCase(Locale.ROOT) + ".txt", b.toString()));
+            }
+        }
+        return respond("text/plain; charset=utf-8", b.toString().getBytes(StandardCharsets.UTF_8), 200, "OK");
+    }
+
+    private WebResourceResponse state(Uri uri) throws InterruptedException {
+        String q = uri.getQueryParameter("q");
+        if (q == null || q.trim().isEmpty()) return status(400, "Bad Request");
+        String t = uri.getQueryParameter("tab");
+        Job.Tab tab = tabOf(t);
+        double indie = prefs.indie();
+        String given = uri.getQueryParameter("indie");
+        if (given != null) {
+            try {
+                indie = Double.parseDouble(given);
+            } catch (NumberFormatException ignored) {
+            }
+        }
+        int seen = -1;
+        try {
+            String v = uri.getQueryParameter("v");
+            if (v != null) seen = Integer.parseInt(v);
+        } catch (NumberFormatException ignored) {
+        }
+        boolean light = "1".equals(uri.getQueryParameter("light"));
+        Job job = jobFor(q, tab, light, "1".equals(uri.getQueryParameter("fresh")));
+        if ("1".equals(uri.getQueryParameter("more"))) job.more();
+        if (seen >= 0) {
+            job.await(seen, POLL_MS);
+            Job source = webSource(job, q);
+            if (source != job && source != null && job.done() && job.version() == seen) source.awaitNiches(POLL_MS);
+        }
+        return respond("application/json", json(job, indie, q), 200, "OK");
+    }
+
+    private void early(Uri uri) {
+        String q = uri.getQueryParameter("q");
+        if (q == null || q.trim().isEmpty() || "1".equals(uri.getQueryParameter("fresh"))) return;
+        jobFor(q, tabOf(uri.getQueryParameter("tab")), false, false);
+    }
+
+    private Job jobFor(String q, Job.Tab tab, boolean light, boolean fresh) {
+        Job job;
+        synchronized (this) {
+            if (light) {
+                lastSimilar = q.trim();
+                lastSimilarTab = tab;
+            }
+            String key = tab + "\n" + q.trim() + (light ? "\nlight" : "");
+            job = fresh ? null : jobs.get(key);
+            if (job == null) {
+                Job.saver = metered();
+                job = new Job(meta, http, q, tab);
+                job.startBytes = appBytes();
+                jobs.put(key, job);
+                if ((tab == Job.Tab.IMAGES || tab == Job.Tab.VIDEOS) && !light) {
+                    String webKey = Job.Tab.WEB + "\n" + q.trim();
+                    Job web = jobs.get(webKey);
+                    if (web != null) {
+                        job.attachSites(web);
+                    } else {
+                        job.attachSites(() -> {
+                            synchronized (Local.this) {
+                                Job w = jobs.get(webKey);
+                                if (w == null) {
+                                    w = new Job(meta, http, q, Job.Tab.WEB);
+                                    jobs.put(webKey, w);
+                                }
+                                return w;
+                            }
+                        }, true);
+                    }
+                }
+            }
+        }
+        return job;
+    }
+
+    private Job webSource(Job job, String q) {
+        if (job.tab != Job.Tab.IMAGES && job.tab != Job.Tab.VIDEOS) return job;
+        if (q == null) return null;
+        synchronized (this) {
+            return jobs.get(Job.Tab.WEB + "\n" + q.trim());
+        }
+    }
+
+    private byte[] json(Job job, double indie, String q) {
+        int version = job.version();
+        boolean done = job.done();
+        List<Meta.Status> statuses = job.statuses();
+        List<Result> results = job.settled() ? job.ranked(indie, prefs::siteFactor) : new java.util.ArrayList<>();
+        if (!results.isEmpty() && job.firstShownMs < 0) job.firstShownMs = System.currentTimeMillis() - job.born;
+        JsonStringWriter w = JsonWriter.string().object()
+                .value("q", q)
+                .value("lang", job.query.lang)
+                .value("v", version)
+                .value("job", Integer.toHexString(System.identityHashCode(job)))
+                .value("done", done)
+                .value("ready", job.ready())
+                .value("more", job.hasMore())
+                .value("page", job.page())
+                .value("indie", indie)
+                .array("engines");
+        Map<String, Meta.Status> last = new HashMap<>();
+        Map<String, Integer> counts = new HashMap<>();
+        for (Meta.Status s : statuses) {
+            Meta.Status prev = last.get(s.engine);
+            if (prev == null || prev.error != null) last.put(s.engine, s);
+            counts.merge(s.engine, s.count, Integer::sum);
+        }
+        for (Engine e : meta.engines(job.tab.vertical())) {
+            Meta.Status s = last.get(e.id);
+            w.object().value("id", e.id).value("name", e.name);
+            if (e.hidden()) w.value("hidden", true);
+            if (s == null) {
+                w.value("state", "wait");
+            } else {
+                boolean blocked = s.blocked && counts.get(e.id) == 0;
+                w.value("state", blocked ? "blocked" : s.error != null && counts.get(e.id) == 0 ? "error" : "ok")
+                        .value("count", counts.get(e.id))
+                        .value("ms", s.ms);
+                String verify = e.verifyUrl(job.query);
+                if (blocked && verify != null) w.value("verify", "/verify?e=" + e.id + "&u=" + Uri.encode(verify));
+                if (s.error != null && counts.get(e.id) == 0) w.value("error", s.error);
+            }
+            w.end();
+        }
+        w.end().array("results");
+        int n = 0;
+        for (Result r : results) {
+            if (n++ >= MAX_RESULTS) break;
+            w.object()
+                    .value("url", r.url)
+                    .value("title", r.title)
+                    .value("snippet", r.snippet)
+                    .value("host", r.host)
+                    .value("kind", r.kind.name().toLowerCase())
+                    .value("rule", prefs.siteRule(r.host))
+                    .value("score", Math.round(r.score * 10000) / 10000.0);
+            if (r.date != null) w.value("date", r.date);
+            if (r.thumb != null) w.value("thumb", r.thumb);
+            if (r.media != null) w.value("media", r.media);
+            if (r.duration != null) w.value("duration", r.duration);
+            if (r.go != null) w.value("go", r.go);
+            w.array("found");
+            for (String id : r.found.keySet()) w.value(id);
+            w.end().end();
+        }
+        w.end();
+        Job source = webSource(job, q);
+        if (done) {
+            w.array("similar");
+            if (source != null) for (String s : source.similar()) w.value(s);
+            w.end();
+        }
+        if (source != null) {
+            List<String> niches = source.niches();
+            if (niches != null) {
+                w.array("niches");
+                for (String s : niches) w.value(s);
+                w.end();
+            }
+            if (source.nichesPending()) w.value("nichesWait", true);
+        }
+        w.end();
+        return w.done().getBytes(StandardCharsets.UTF_8);
+    }
+
+    private WebResourceResponse thumb(String url) {
+        if (url == null || !url.matches("https?://.{4,2000}")) return status(400, "Bad Request");
+        try {
+            byte[] d = iconHttp.bytes(url, 768 * 1024);
+            if (!isImage(d)) return status(415, "Unsupported Media Type");
+            return respond(sniff(d), d, 200, "OK");
+        } catch (IOException | IllegalArgumentException e) {
+            return status(502, "Bad Gateway");
+        }
+    }
+
+    private static final java.util.concurrent.ExecutorService ICON_POOL = java.util.concurrent.Executors.newFixedThreadPool(12);
+    private static final long ICON_DISK_MS = 14L * 24 * 3600 * 1000;
+    private static final long ICON_MISS_MS = 2L * 24 * 3600 * 1000;
+    private final java.util.concurrent.ConcurrentHashMap<String, java.util.concurrent.Future<byte[]>> iconLoads =
+            new java.util.concurrent.ConcurrentHashMap<>();
+
+    void prefetch(String q) {
+        if (q == null) return;
+        String t = q.trim();
+        if (t.length() < 3 || t.length() > 200) return;
+        String target = Omnibox.resolve(t);
+        if (target == null || !owns(Uri.parse(target)) || !"/search".equals(Uri.parse(target).getPath())) return;
+        meta.prefetch(t, metered());
+    }
+
+    boolean metered() {
+        try {
+            android.net.ConnectivityManager cm = (android.net.ConnectivityManager) ctx.getSystemService(Context.CONNECTIVITY_SERVICE);
+            if (cm == null || !cm.isActiveNetworkMetered()) return false;
+            for (android.net.Network n : cm.getAllNetworks()) {
+                android.net.NetworkCapabilities c = cm.getNetworkCapabilities(n);
+                if (c == null || c.hasTransport(android.net.NetworkCapabilities.TRANSPORT_VPN)) continue;
+                if (c.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_INTERNET)
+                        && c.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_NOT_METERED)) return false;
+            }
+            return true;
+        } catch (RuntimeException e) {
+            return false;
+        }
+    }
+
+    private long appBytes() {
+        int uid = android.os.Process.myUid();
+        long rx = android.net.TrafficStats.getUidRxBytes(uid);
+        long tx = android.net.TrafficStats.getUidTxBytes(uid);
+        return rx < 0 || tx < 0 ? -1 : rx + tx;
+    }
+
+    private WebResourceResponse icon(String host) {
+        if (host == null || !host.matches("[a-z0-9.-]{1,253}")) return status(400, "Bad Request");
+        byte[] data = icons.get(host);
+        if (data == null) data = fromDisk(host);
+        if (data == null) {
+            java.util.concurrent.Future<byte[]> f = iconLoads.computeIfAbsent(host, h -> ICON_POOL.submit(() -> {
+                byte[] d = favicon(h);
+                if (d.length == 0 && !h.startsWith("www.")) d = direct("www." + h);
+                icons.put(h, d);
+                toDisk(h, d);
+                return d;
+            }));
+            try {
+                data = f.get(20, java.util.concurrent.TimeUnit.SECONDS);
+            } catch (Exception e) {
+                data = new byte[0];
+            } finally {
+                iconLoads.remove(host, f);
+            }
+        }
+        if (data.length == 0) return status(404, "Not Found");
+        return respond(sniff(data), data, 200, "OK");
+    }
+
+    private byte[] favicon(String host) {
+        String bare = host.startsWith("www.") ? host.substring(4) : host;
+        byte[] d = fetchImage("https://icons.duckduckgo.com/ip3/" + bare + ".ico");
+        if (d != null) return d;
+        return direct(host);
+    }
+
+    private byte[] direct(String host) {
+        byte[] d = fetchImage("https://" + host + "/favicon.ico");
+        if (d != null) return d;
+        String declared = declaredIcon(host);
+        if (declared != null) d = fetchImage(declared);
+        return d == null ? new byte[0] : d;
+    }
+
+    private java.io.File iconFile(String host) {
+        java.io.File dir = new java.io.File(ctx.getCacheDir(), "icons");
+        if (!dir.isDirectory()) dir.mkdirs();
+        return new java.io.File(dir, host);
+    }
+
+    private byte[] fromDisk(String host) {
+        java.io.File f = iconFile(host);
+        if (!f.isFile()) return null;
+        long age = System.currentTimeMillis() - f.lastModified();
+        if (age > (f.length() == 0 ? ICON_MISS_MS : ICON_DISK_MS)) return null;
+        try {
+            byte[] d = java.nio.file.Files.readAllBytes(f.toPath());
+            icons.put(host, d);
+            return d;
+        } catch (IOException e) {
+            return null;
+        }
+    }
+
+    private void toDisk(String host, byte[] d) {
+        try {
+            java.nio.file.Files.write(iconFile(host).toPath(), d);
+        } catch (IOException | RuntimeException ignored) {
+        }
+    }
+
+    private static byte[] waitFor(java.util.concurrent.Future<byte[]> f, long ms) {
+        try {
+            return f.get(ms, java.util.concurrent.TimeUnit.MILLISECONDS);
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    private byte[] fetchImage(String url) {
+        try {
+            byte[] d = iconHttp.bytes(url, 256 * 1024);
+            return isImage(d) ? d : null;
+        } catch (IOException | IllegalArgumentException e) {
+            return null;
+        }
+    }
+
+    private String declaredIcon(String host) {
+        String base = "https://" + host + "/";
+        byte[] head;
+        try {
+            head = iconHttp.prefix(base, 48 * 1024);
+        } catch (IOException e) {
+            return null;
+        }
+        Document doc = Jsoup.parse(new String(head, StandardCharsets.UTF_8), base);
+        String best = null;
+        int bestSize = -1;
+        for (Element link : doc.select("link[rel][href]")) {
+            String rel = link.attr("rel").toLowerCase(Locale.ROOT);
+            if (!rel.contains("icon") || rel.contains("mask-icon")) continue;
+            String href = link.absUrl("href");
+            if (!href.startsWith("https://") && !href.startsWith("http://")) continue;
+            int size = 16;
+            if (href.toLowerCase(Locale.ROOT).contains(".svg") || "image/svg+xml".equals(link.attr("type"))) size = 1000;
+            else if (rel.contains("apple-touch-icon")) size = 180;
+            for (String part : link.attr("sizes").split("\\s+")) {
+                int x = part.toLowerCase(Locale.ROOT).indexOf('x');
+                if (x > 0) {
+                    try {
+                        size = Math.max(size, Integer.parseInt(part.substring(0, x)));
+                    } catch (NumberFormatException ignored) {
+                    }
+                }
+            }
+            if (size > bestSize) {
+                bestSize = size;
+                best = href;
+            }
+        }
+        return best;
+    }
+
+    private static boolean isImage(byte[] d) {
+        if (d == null || d.length < 16) return false;
+        if (d[0] == 0 && d[1] == 0 && d[2] == 1 && d[3] == 0) return true;
+        return !sniff(d).equals("image/x-icon");
+    }
+
+    private static String sniff(byte[] d) {
+        if (d.length > 3 && (d[0] & 0xff) == 0x89 && d[1] == 'P' && d[2] == 'N' && d[3] == 'G') return "image/png";
+        if (d.length > 2 && (d[0] & 0xff) == 0xff && (d[1] & 0xff) == 0xd8) return "image/jpeg";
+        if (d.length > 3 && d[0] == 'G' && d[1] == 'I' && d[2] == 'F') return "image/gif";
+        if (d.length > 11 && d[8] == 'W' && d[9] == 'E' && d[10] == 'B' && d[11] == 'P') return "image/webp";
+        String start = new String(d, 0, Math.min(d.length, 512), StandardCharsets.UTF_8).trim().toLowerCase(Locale.ROOT);
+        if ((start.startsWith("<svg") || start.startsWith("<?xml") && start.contains("<svg")) && !start.contains("<html")) {
+            return "image/svg+xml";
+        }
+        return "image/x-icon";
+    }
+
+    private static WebResourceResponse status(int code, String reason) {
+        return respond("text/plain", new byte[0], code, reason);
+    }
+
+    private static WebResourceResponse respond(String mime, byte[] body, int code, String reason) {
+        Map<String, String> headers = new HashMap<>();
+        headers.put("Cache-Control", "no-store");
+        headers.put("Referrer-Policy", "no-referrer");
+        headers.put("X-Content-Type-Options", "nosniff");
+        return new WebResourceResponse(mime, "utf-8", code, reason, headers, new ByteArrayInputStream(body));
+    }
+
+    private static byte[] read(InputStream in) throws IOException {
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        byte[] buf = new byte[8192];
+        for (int n; (n = in.read(buf)) > 0; ) out.write(buf, 0, n);
+        return out.toByteArray();
+    }
+}

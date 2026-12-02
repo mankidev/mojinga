@@ -1,0 +1,11 @@
+build/
+.libdex/
+*.apk
+*.idsig
+*.keystore
+*.jks
+*.env
+tools/android33.jar
+tools/r8.jar
+data/
+test/

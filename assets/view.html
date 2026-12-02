@@ -1,0 +1,39 @@
+<!doctype html>
+<html lang="tr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, minimum-scale=1, maximum-scale=8, user-scalable=yes">
+<title>Mojinga</title>
+<style>
+html, body { margin: 0; height: 100%; background: #0e1830; }
+body { display: flex; align-items: center; justify-content: center; min-height: 100vh; }
+img { display: block; max-width: 100vw; max-height: 100vh; width: auto; height: auto; object-fit: contain; }
+p { color: #8a97b8; font: 15px system-ui, sans-serif; text-align: center; padding: 24px; }
+</style>
+</head>
+<body>
+<script>
+(function () {
+  var u = new URLSearchParams(location.search).get("u") || "";
+  if (!/^https?:\/\//i.test(u)) {
+    var p = document.createElement("p");
+    p.textContent = "—";
+    document.body.appendChild(p);
+    return;
+  }
+  document.title = decodeURIComponent(u.split("?")[0].split("/").pop() || "Mojinga");
+  var img = new Image();
+  img.alt = "";
+  img.referrerPolicy = "no-referrer";
+  img.onerror = function () {
+    img.remove();
+    var p = document.createElement("p");
+    p.textContent = (navigator.language || "").toLowerCase().indexOf("tr") === 0 ? "Görsel yüklenemedi" : "Image could not be loaded";
+    document.body.appendChild(p);
+  };
+  img.src = u;
+  document.body.appendChild(img);
+})();
+</script>
+</body>
+</html>
