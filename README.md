@@ -1,42 +1,66 @@
-<p align="center"><img src="docs/logo.png" width="128" alt="Mojinga logo"></p>
+<p align="center"><img src="docs/logo.png" width="112" alt="Mojinga logo"></p>
 
-# Mojinga
+<h1 align="center">Mojinga</h1>
 
-Mojinga is an Android browser. Its search box sends your query to Google, Bing, DuckDuckGo, Yandex, Yep and Mwmbl at the same time and shows their answers as one list.
+<p align="center">An Android browser with one search box for Google, Bing, DuckDuckGo, Yandex, Yep and Mwmbl.</p>
 
-<p align="center"><img src="docs/home.png" width="280" alt="Mojinga home screen with the address bar and the search box"></p>
+<p align="center">
+  <a href="https://github.com/mankidev/mojinga/releases/latest"><img src="https://img.shields.io/github/v/release/mankidev/mojinga?color=a3e635" alt="Latest release"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/github/license/mankidev/mojinga?color=4b5563" alt="License"></a>
+  <img src="https://img.shields.io/badge/Android-8.0%2B-4b5563" alt="Android 8.0 or newer">
+</p>
 
-## What happens when you search
-
-Mwmbl answers a plain request from the app. Google and the others only answer a real browser, so Mojinga opens them in a hidden page and reads the results from there. That page never signs in. Its cookies are wiped each time the app starts, except the ones that keep your cookie banner answer and the safe search setting.
-
-Each engine still sees your query and your IP address.
-
-The answers are merged by how many engines agree, so pages that several engines found move up. Forums and small sites get room near the top, and content farms and the big social platforms move down. When your query is the name of a site, that site comes first.
-
-At the bottom, Mojinga suggests related searches. It builds them from the tag and category pages of the sites in your results, so they use the words those sites use. Keep scrolling and it runs them for you and adds what they find to the list.
-
-In the Images tab, tap a picture and choose Similar images. Google Lens looks for matches first, then the phone compares the thumbnails and puts the closest ones first.
-
-## While you browse
-
-Mojinga blocks ads and trackers with EasyList and EasyPrivacy, along with chat bubbles, survey popups and social media scripts that a site loads from somewhere else. DuckDuckGo's autoconsent answers cookie banners with "reject all".
-
-Once a day Mojinga downloads lists of known malware and phishing sites and checks each page you open against them on the phone. If a site is on one of them, you get a warning page before it loads.
-
-A site cannot start a download or send you to another site unless you tapped something. Before a download starts you see the file name, size and source, with a warning if the file is an app or a program. Mojinga refuses requests for the camera, microphone, location, notifications and file upload. Tap the shield next to the address to see what the current site asked for.
-
-Long press a link to open it in a background tab, or to preview the page in a sheet without leaving the one you are on.
-
-Forget everything and close, in the menu, clears tabs, cookies, history and cache.
+<p align="center"><img src="docs/home.png" width="260" alt="Mojinga home screen with the address bar and the search box"></p>
 
 ## Download
 
-Get the APK from [Releases](https://github.com/mankidev/mojinga/releases/latest), or add Mojinga to Obtainium for updates:
-
 <a href="https://apps.obtainium.imranr.dev/redirect?r=obtainium://add/https://github.com/mankidev/mojinga"><img src="https://raw.githubusercontent.com/ImranR98/Obtainium/main/assets/graphics/badge_obtainium.png" alt="Get it on Obtainium" height="54"></a>
 
-Android 8.0 or newer.
+Get the APK from [Releases](https://github.com/mankidev/mojinga/releases/latest), or add Mojinga to Obtainium to get updates. Each release comes with a `SHA256SUMS` file.
+
+Signing certificate SHA-256:
+
+```
+a0:06:76:8b:a8:bb:82:fa:75:31:d7:67:97:ff:d1:47:e4:f4:1d:4c:df:f7:55:36:23:c1:82:5e:ff:6e:ef:72
+```
+
+## Features
+
+### Search
+
+- Results from six engines in one list, with pages that several engines found near the top
+- Forums and small sites ranked higher, content farms and the big social platforms lower
+- A query that is the name of a site puts that site first
+- Related searches built from the tag and category pages of the sites in your results, run for you as you scroll
+- Similar images: tap a picture in the Images tab, Google Lens finds matches and the phone sorts them by how close the thumbnails look
+
+### Privacy and safety
+
+- Ads and trackers blocked with EasyList and EasyPrivacy, along with chat bubbles, survey popups and social media scripts loaded from other sites
+- Cookie banners answered with "reject all" through DuckDuckGo's autoconsent
+- Malware and phishing lists downloaded once a day, with a warning page before a listed site opens
+- Downloads and jumps to another site only start after you tap something
+- A download dialog with the file name, size and source, and a warning for apps and programs
+- Camera, microphone, location, notification and file upload requests refused
+- The shield next to the address shows what the current site asked for
+- Forget everything and close, in the menu, clears tabs, cookies, history and cache
+
+### Browsing
+
+- Long press a link to open it in a background tab, preview it in a sheet, copy, share or download it
+- Find in page, desktop site, page translation, and JavaScript off for a single site
+- English, Turkish, German, French, Spanish, Portuguese and Russian, following the phone language
+
+## How search works
+
+Mwmbl answers a plain request from the app. Google and the others only answer a real browser, so Mojinga opens them in a hidden page and reads the results from there. That page never signs in, and its cookies are wiped each time the app starts, apart from the ones that keep your cookie banner answer and the safe search setting. Each engine still sees your query and your IP address.
+
+## Permissions
+
+- `INTERNET`: loads pages and search results.
+- `ACCESS_NETWORK_STATE`: tells Mojinga when you are on mobile data. Then it loads fewer pages ahead, runs fewer related searches and skips the large phishing list.
+
+Downloads go to the Download folder through Android's download manager, so Mojinga needs no storage permission.
 
 ## Build
 
