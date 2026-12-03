@@ -28,9 +28,12 @@ a0:06:76:8b:a8:bb:82:fa:75:31:d7:67:97:ff:d1:47:e4:f4:1d:4c:df:f7:55:36:23:c1:82
 
 ### Search
 
-- Results from six engines in one list, with pages that several engines found near the top
-- Forums and small sites ranked higher, content farms and the big social platforms lower
+- Results from six engines in one list, taken in turn from each engine's own order
+- Content farms, dead pages and results that miss your words are left out
+- Small websites from the [quietweb](https://github.com/mankidev/quietweb) index, searched on the phone
+- Sites linked from the top results, and searches inside the sites you found
 - A query that is the name of a site puts that site first
+- The search starts while you type, so results are often ready when you press Enter
 - Related searches built from the tag and category pages of the sites in your results, run for you as you scroll
 - Similar images: tap a picture in the Images tab, Google Lens finds matches and the phone sorts them by how close the thumbnails look
 
@@ -56,6 +59,8 @@ a0:06:76:8b:a8:bb:82:fa:75:31:d7:67:97:ff:d1:47:e4:f4:1d:4c:df:f7:55:36:23:c1:82
 <p align="center"><img src="docs/architecture.png" alt="Search flow diagram"></p>
 
 Mwmbl answers a plain request from the app. Google and the others only answer a real browser, so Mojinga opens them in a hidden page and reads the results from there. That page never signs in, and its cookies are wiped each time the app starts, apart from the ones that keep your cookie banner answer and the safe search setting. Each engine still sees your query and your IP address.
+
+To find tags and linked sites, the app also opens a few of the top result pages itself. The quietweb index is downloaded from GitHub once a week, only on Wi-Fi.
 
 ## Permissions
 

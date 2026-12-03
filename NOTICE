@@ -20,6 +20,7 @@ Lists (app/src/main/assets/)
   (https://dsi.ut-capitole.fr/blacklists/) - CC BY-SA 4.0. The file is shared under the same license.
 
 Downloaded at run time, not bundled
+- quietweb small website index - CC BY 4.0 - https://github.com/mankidev/quietweb
 - URLhaus and phishing filter domain lists by malware-filter - https://gitlab.com/malware-filter
 - Phishing Army blocklist - https://phishing.army
 
