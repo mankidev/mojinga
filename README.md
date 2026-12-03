@@ -53,6 +53,8 @@ a0:06:76:8b:a8:bb:82:fa:75:31:d7:67:97:ff:d1:47:e4:f4:1d:4c:df:f7:55:36:23:c1:82
 
 ## How search works
 
+<p align="center"><img src="docs/architecture.png" alt="Search flow diagram"></p>
+
 Mwmbl answers a plain request from the app. Google and the others only answer a real browser, so Mojinga opens them in a hidden page and reads the results from there. That page never signs in, and its cookies are wiped each time the app starts, apart from the ones that keep your cookie banner answer and the safe search setting. Each engine still sees your query and your IP address.
 
 ## Permissions
