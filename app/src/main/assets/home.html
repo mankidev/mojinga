@@ -38,10 +38,24 @@ input::placeholder { color: var(--dim); }
 <script>
   (function () {
     var box = document.getElementById("q"), timer = 0, last = "";
+    var warmed = 0;
+    function warm() {
+      if (Date.now() - warmed < 60000) return;
+      warmed = Date.now();
+      fetch("/api/warm").catch(function () {});
+    }
+    box.addEventListener("focus", warm);
+    var full = 0;
     box.addEventListener("input", function () {
+      warm();
       clearTimeout(timer);
+      clearTimeout(full);
       var v = box.value.trim();
-      if (v.length < 3 || v === last) return;
+      if (v.length < 3) return;
+      full = setTimeout(function () {
+        fetch("/api/prefetch?full=1&q=" + encodeURIComponent(v)).catch(function () {});
+      }, 800);
+      if (v === last) return;
       timer = setTimeout(function () {
         last = v;
         fetch("/api/prefetch?q=" + encodeURIComponent(v)).catch(function () {});

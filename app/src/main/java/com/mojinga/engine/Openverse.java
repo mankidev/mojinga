@@ -57,7 +57,8 @@ final class Openverse extends Engine {
                 String thumb = small(media);
                 if (thumb == null) thumb = r.getString("thumbnail");
                 if (thumb == null || !thumb.startsWith("https://")) thumb = media;
-                addMedia(out, r.getString("foreign_landing_url"), r.getString("title", ""), thumb, media, null, null);
+                addMedia(out, r.getString("foreign_landing_url"), r.getString("title", ""), thumb, media, null, null,
+                        r.getInt("height", 0) > 0 ? (double) r.getInt("width", 0) / r.getInt("height", 0) : 0);
             }
         } catch (JsonParserException | NullPointerException e) {
             throw new IOException("bad Openverse response");

@@ -20,8 +20,12 @@ final class DuckDuckGo extends Engine {
 
     @Override
     public String verifyUrl(Query q) {
-        return "https://html.duckduckgo.com/html/?q=" + q.encoded() + "&kl=" + q.region()
-                + (safeOff ? "&kp=-2" : "") + (q.page > 1 ? "&s=" + q.offset(10) + "&dc=" + (q.offset(10) + 1) : "");
+        return "https://html.duckduckgo.com/html/?q=" + q.encoded() + params(q);
+    }
+
+    private String params(Query q) {
+        return "&kl=" + q.region() + (safeOff ? "&kp=-2" : "")
+                + (q.page > 1 ? "&s=" + q.offset(10) + "&dc=" + (q.offset(10) + 1) : "");
     }
 
     @Override
@@ -41,12 +45,32 @@ final class DuckDuckGo extends Engine {
 
     @Override
     public List<Hit> search(Query q, Http http) throws IOException {
-        String body = http.page(verifyUrl(q), ready());
-        Document doc = Jsoup.parse(body);
-        List<Hit> out = list();
+        Document doc = fetch(verifyUrl(q), http);
+        Element exact = doc.selectFirst("#did_you_mean a[href*='norw=1']");
+        if (exact != null) {
+            String href = exact.attr("href");
+            if (href.startsWith("/")) {
+                try {
+                    List<Hit> only = parse(fetch("https://html.duckduckgo.com" + href + params(q), http));
+                    if (!only.isEmpty()) return only;
+                } catch (Http.Blocked e) {
+                    return parse(doc);
+                }
+            }
+        }
+        return parse(doc);
+    }
+
+    private Document fetch(String url, Http http) throws IOException {
+        Document doc = Jsoup.parse(http.page(url, ready()));
         if (doc.selectFirst("form#challenge-form, .anomaly-modal") != null) {
             throw new Http.Blocked(202, "DuckDuckGo asked for a challenge");
         }
+        return doc;
+    }
+
+    private List<Hit> parse(Document doc) {
+        List<Hit> out = list();
         for (Element r : doc.select(".result:not(.result--ad)")) {
             Element a = r.selectFirst("a.result__a");
             if (a == null) continue;

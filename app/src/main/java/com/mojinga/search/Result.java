@@ -17,6 +17,7 @@ public final class Result {
     public String media;
     public String duration;
     public String go;
+    public double ratio;
 
     Result(Hit first) {
         key = Sites.key(first.url);
@@ -29,6 +30,7 @@ public final class Result {
         media = first.media;
         duration = first.duration;
         go = first.go;
+        ratio = first.ratio;
     }
 
     void absorb(Hit h) {

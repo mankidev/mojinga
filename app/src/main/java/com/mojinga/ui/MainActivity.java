@@ -74,6 +74,9 @@ public final class MainActivity extends Activity {
     private final java.util.Map<WebView, Siblings> groups = new java.util.HashMap<>();
     private final java.util.Map<WebView, String> heading = new java.util.HashMap<>();
 
+    private final java.util.Set<WebView> dying = new java.util.HashSet<>();
+    private WebView leaving;
+
     private static final class Siblings {
         WebView origin;
         final java.util.Map<String, WebView> byTab = new java.util.HashMap<>();
@@ -163,6 +166,12 @@ public final class MainActivity extends Activity {
         buildUi();
         scout = new Scout(this, root, blocker);
         local = new Local(this, meta, scout, prefs);
+        boolean metered = local.metered();
+        String lang = java.util.Locale.getDefault().getLanguage();
+        java.util.List<String> langs = new java.util.ArrayList<>(java.util.Arrays.asList(lang, "en"));
+        if (lang.equals("en")) langs.remove(1);
+        if (Engine.safeOff) langs.add("adult");
+        new Thread(() -> com.mojinga.engine.SmallWeb.refresh(getFilesDir(), metered, langs), "small-web").start();
         guard = new Guard(this);
         guard.start(local.metered());
         new Thread(() -> {
@@ -182,7 +191,7 @@ public final class MainActivity extends Activity {
             web.loadUrl(Local.BASE);
             address.requestFocus();
             getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_VISIBLE
-                    | WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);
+                    | WindowManager.LayoutParams.SOFT_INPUT_ADJUST_NOTHING);
         }
     }
 
@@ -263,11 +272,20 @@ public final class MainActivity extends Activity {
         address.setPadding(dp(8), 0, dp(16), 0);
         field.addView(address, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1));
         bar.addView(field, new LinearLayout.LayoutParams(0, dp(44), 1));
+        address.setOnFocusChangeListener((v, focused) -> {
+            if (focused && local != null) local.warm();
+        });
         address.addTextChangedListener(new android.text.TextWatcher() {
             private final Runnable fire = () -> {
                 if (address.hasFocus() && local != null) {
                     String t = address.getText().toString();
                     new Thread(() -> local.prefetch(t), "prefetch").start();
+                }
+            };
+            private final Runnable fireFull = () -> {
+                if (address.hasFocus() && local != null) {
+                    String t = address.getText().toString();
+                    new Thread(() -> local.prefetchJob(t, com.mojinga.search.Job.Tab.WEB), "prefetch").start();
                 }
             };
 
@@ -282,7 +300,11 @@ public final class MainActivity extends Activity {
             @Override
             public void afterTextChanged(android.text.Editable s) {
                 address.removeCallbacks(fire);
-                if (address.hasFocus()) address.postDelayed(fire, 350);
+                address.removeCallbacks(fireFull);
+                if (address.hasFocus()) {
+                    address.postDelayed(fire, 350);
+                    address.postDelayed(fireFull, 800);
+                }
             }
         });
         address.setOnEditorActionListener((v, id, ev) -> {
@@ -578,11 +600,10 @@ public final class MainActivity extends Activity {
         closeFind();
         WebView old = web;
         boolean typing = address.hasFocus();
-        if (old != null) {
-            capture(old);
-            old.onPause();
-        }
+        if (old != null) capture(old);
         web = w;
+        dying.remove(w);
+        leaving = old;
         if (w.getParent() instanceof ViewGroup) ((ViewGroup) w.getParent()).removeView(w);
         stage.addView(w, 0, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.MATCH_PARENT));
@@ -597,7 +618,12 @@ public final class MainActivity extends Activity {
                     revealFor = null;
                     reveal = null;
                 }
-                if (old != web) stage.removeView(old);
+                if (leaving == old) leaving = null;
+                if (old != web) {
+                    old.onPause();
+                    stage.removeView(old);
+                    if (dying.remove(old)) old.destroy();
+                }
             };
             Runnable settle = () -> w.postVisualStateCallback(0, new WebView.VisualStateCallback() {
                 @Override
@@ -653,6 +679,25 @@ public final class MainActivity extends Activity {
         return t == null || t.isEmpty() ? "web" : t;
     }
 
+    private final java.util.Set<WebView> waitContent = new java.util.HashSet<>();
+    private static final String CONTENT_JS = "(function(){var l=document.getElementById('list');return !!(l&&l.firstElementChild)})()";
+
+    private void runReveal(WebView view) {
+        if (view != revealFor || reveal == null) return;
+        Runnable r = reveal;
+        revealFor = null;
+        reveal = null;
+        r.run();
+    }
+
+    private void awaitContent(WebView view, int tries) {
+        if (view != revealFor) return;
+        view.evaluateJavascript(CONTENT_JS, v -> {
+            if ("true".equals(v) || tries >= 12) runReveal(view);
+            else view.postDelayed(() -> awaitContent(view, tries + 1), 100);
+        });
+    }
+
     private boolean switchTab(WebView cur, String url) {
         Uri a = Uri.parse(cur.getUrl());
         Uri b = Uri.parse(url);
@@ -692,6 +737,10 @@ public final class MainActivity extends Activity {
             groups.put(next, g);
         }
         tabs.set(at, next);
+        if (fresh) {
+            waitContent.add(next);
+            heading.put(next, url);
+        }
         show(next);
         if (fresh) next.loadUrl(url);
         return true;
@@ -708,7 +757,12 @@ public final class MainActivity extends Activity {
     }
 
     private void destroyView(WebView v) {
+        waitContent.remove(v);
         forgetView(v);
+        if (v == leaving && v.getParent() == stage) {
+            dying.add(v);
+            return;
+        }
         stage.removeView(v);
         v.destroy();
     }
@@ -758,9 +812,7 @@ public final class MainActivity extends Activity {
         if (at < 0) return;
         tabs.set(at, parent);
         show(parent);
-        forgetView(child);
-        stage.removeView(child);
-        child.destroy();
+        destroyView(child);
     }
 
     private void forgetView(WebView w) {
@@ -1084,10 +1136,8 @@ public final class MainActivity extends Activity {
                 painted.add(view);
                 sendConsent(view, url);
                 if (view == revealFor && reveal != null) {
-                    Runnable r = reveal;
-                    revealFor = null;
-                    reveal = null;
-                    r.run();
+                    if (waitContent.remove(view)) awaitContent(view, 0);
+                    else runReveal(view);
                 }
                 if (desktop.contains(view) && url != null && !Local.owns(Uri.parse(url))) view.evaluateJavascript(DESKTOP_VIEWPORT, null);
             }
@@ -1228,6 +1278,7 @@ public final class MainActivity extends Activity {
             if (home != null) urls.add(home);
         }
         root.postDelayed(() -> scout.warm(urls), 600);
+        new Thread(meta::warm, "warm").start();
     }
 
     private void startVerify(String back, String engineId, String target) {
@@ -1388,10 +1439,19 @@ public final class MainActivity extends Activity {
                 .setStartDelay(0).setInterpolator(new PathInterpolator(.4f, 0f, .2f, 1f)).start();
     }
 
+    private void inputMode(boolean ours) {
+        int adjust = ours ? WindowManager.LayoutParams.SOFT_INPUT_ADJUST_NOTHING : WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE;
+        int mode = getWindow().getAttributes().softInputMode;
+        int keep = mode & ~(WindowManager.LayoutParams.SOFT_INPUT_MASK_ADJUST | WindowManager.LayoutParams.SOFT_INPUT_MASK_STATE);
+        if (mode == (keep | adjust)) return;
+        getWindow().setSoftInputMode(keep | adjust);
+    }
+
     private void showAddress(String url) {
         if (url == null && web != null) url = heading.get(web);
         url = display(url);
         boolean search = url == null || url.startsWith("about:") || Local.owns(Uri.parse(url));
+        inputMode(search);
         boolean bad = !search && !secure(url);
         badge.setImageResource(search ? R.drawable.ic_globe : bad ? R.drawable.ic_shield_alert : R.drawable.ic_shield_check);
         badge.setImageTintList(bad ? ColorStateList.valueOf(getColor(R.color.pink)) : null);
@@ -1399,9 +1459,8 @@ public final class MainActivity extends Activity {
         badge.setClickable(!search);
         if (address.hasFocus()) return;
         String q = Local.queryOf(url);
-        if (q != null) address.setText(q);
-        else if (url == null || url.equals(Local.BASE) || url.startsWith("about:")) address.setText("");
-        else address.setText(url);
+        String text = q != null ? q : url == null || url.equals(Local.BASE) || url.startsWith("about:") ? "" : url;
+        if (!text.contentEquals(address.getText())) address.setText(text);
     }
 
     private static String display(String url) {
@@ -2095,6 +2154,24 @@ public final class MainActivity extends Activity {
             return;
         }
         super.onBackPressed();
+    }
+
+    @Override
+    protected void onStart() {
+        super.onStart();
+        if (web != null) {
+            web.resumeTimers();
+            web.onResume();
+        }
+    }
+
+    @Override
+    protected void onStop() {
+        if (web != null) {
+            web.onPause();
+            web.pauseTimers();
+        }
+        super.onStop();
     }
 
     @Override

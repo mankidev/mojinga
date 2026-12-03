@@ -57,7 +57,7 @@ a.chip.blocked b { color: var(--pink); font-weight: 500; }
 .sheet .found { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 8px; }
 .sheet .found span { display: flex; align-items: center; gap: 6px; font-size: 12.5px; color: var(--dim); }
 .bar { position: fixed; top: 0; left: 0; right: 0; height: 2px; z-index: 5; pointer-events: none; }
-.bar i { display: block; height: 2px; width: 0; border-radius: 0 2px 2px 0; background: var(--accent); transition: width .25s ease-out, opacity .4s ease-out; }
+.bar i { display: block; height: 2px; width: 0; border-radius: 0 2px 2px 0; background: var(--accent); transition: width .25s ease-out, opacity .3s ease-out .22s; }
 main { padding: 6px 0 8px; }
 main.grid { display: flex; flex-wrap: wrap; gap: 6px; padding: 10px 12px 8px; }
 main.grid::after { content: ""; flex-grow: 100000; }
@@ -76,11 +76,11 @@ main.vids { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px
 .vid:visited .meta b { color: var(--pink); }
 .vid .meta span { font-size: 11.5px; color: var(--dim); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .loadmore { display: flex; align-items: center; justify-content: center; padding: 36px 0 40px; }
-.loadmore i { display: block; visibility: hidden; width: 26px; height: 26px; border-radius: 50%; border: 3px solid var(--line); border-top-color: var(--accent); animation: turn .9s cubic-bezier(.45, .1, .55, .9) infinite; }
-.loadmore.on i { visibility: visible; }
-.empty .spin { display: block; width: 26px; height: 26px; margin: 0 auto; border-radius: 50%; border: 3px solid var(--line); border-top-color: var(--accent); animation: turn .9s cubic-bezier(.45, .1, .55, .9) infinite; }
-.tools.busy { display: none; }
+#more i { display: block; visibility: hidden; width: 26px; height: 26px; border-radius: 50%; border: 3px solid var(--line); border-top-color: var(--accent); animation: turn .9s cubic-bezier(.45, .1, .55, .9) infinite; }
+#more i { transition: visibility 0s linear .3s; }
+#more.on i { visibility: visible; transition-delay: .5s; }
 @keyframes turn { to { transform: rotate(360deg); } }
+.tools.busy { display: none; }
 .r { background: rgba(255, 255, 255, .045); margin-bottom: 6px; padding: 16px 16px 18px; }
 .head { display: flex; align-items: center; gap: 12px; min-width: 0; }
 .ico { width: 24px; height: 24px; border-radius: 6px; flex: none; display: flex; align-items: center; justify-content: center; overflow: hidden; }
@@ -110,7 +110,7 @@ main.vids { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px
 .viewer.on { opacity: 1; pointer-events: auto; }
 .vscroll { flex: 1; overflow-y: auto; padding: 0 0 24px; }
 .vstage { position: relative; display: flex; align-items: center; justify-content: center; min-height: 120px; max-height: 60vh; background: rgba(0, 0, 0, .22); overflow: hidden; touch-action: pan-y; }
-.vstage img { display: block; max-width: 100%; max-height: 60vh; object-fit: contain; transition: transform .22s cubic-bezier(.2, .8, .2, 1), opacity .18s; }
+.vstage img { display: block; width: 100%; height: auto; max-height: 60vh; object-fit: contain; transition: transform .22s cubic-bezier(.2, .8, .2, 1), opacity .18s; }
 .vx { position: absolute; z-index: 1; top: 12px; right: 12px; width: 44px; height: 44px; border: 0; border-radius: 50%; background: rgba(14, 24, 48, .55); -webkit-backdrop-filter: blur(10px); backdrop-filter: blur(10px); color: #fff; display: flex; align-items: center; justify-content: center; }
 .vx svg { width: 22px; height: 22px; }
 .vmeta { display: flex; align-items: center; gap: 10px; padding: 14px 12px 14px 16px; }
@@ -178,7 +178,7 @@ main.vids { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px
       <button class="vround" id="vmenu"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="1"/><circle cx="12" cy="5" r="1"/><circle cx="12" cy="19" r="1"/></svg></button>
     </div>
     <div class="vsim" id="vsim"></div>
-    <div class="loadmore" id="vload"><i></i></div>
+    <div class="loadmore" id="vload"></div>
   </div>
 </div>
 <div class="scrim" id="scrim"></div>
@@ -188,37 +188,37 @@ main.vids { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px
   var LS = {
     tr: {
       visit: "Siteyi aç", openImg: "Görseli aç", reverse: "%s ile görselle ara", similar: "Benzer görseller", related: "Benzer aramalar", web: "Tümü", forums: "Forumlar", images: "Görseller", videos: "Videolar", none: "Sonuç yok", wait: "Aranıyor",
-      found: "Bulan motorlar", boost: "Bu siteyi öne çıkar", demote: "Bu siteyi geri it", block: "Bu siteyi engelle",
+      found: "Bulan motorlar", links: "Sitelerden bağlantı", insite: "Site içi arama", boost: "Bu siteyi öne çıkar", demote: "Bu siteyi geri it", block: "Bu siteyi engelle",
       copy: "Bağlantıyı kopyala", copied: "Kopyalandı", verify: "Doğrula"
     },
     en: {
       visit: "Visit site", openImg: "Open image", reverse: "Search this image on %s", similar: "Similar images", related: "Related searches", web: "All", forums: "Forums", images: "Images", videos: "Videos", none: "No results", wait: "Searching",
-      found: "Found by", boost: "Boost this site", demote: "Push this site down", block: "Block this site",
+      found: "Found by", links: "Linked from sites", insite: "Site search", boost: "Boost this site", demote: "Push this site down", block: "Block this site",
       copy: "Copy link", copied: "Copied", verify: "Verify"
     },
     de: {
       visit: "Website öffnen", openImg: "Bild öffnen", reverse: "Bild mit %s suchen", similar: "Ähnliche Bilder", related: "Ähnliche Suchen", web: "Alle", forums: "Foren", images: "Bilder", videos: "Videos", none: "Keine Ergebnisse", wait: "Suche läuft",
-      found: "Gefunden von", boost: "Diese Website hochstufen", demote: "Diese Website herabstufen", block: "Diese Website blockieren",
+      found: "Gefunden von", links: "Von Websites verlinkt", insite: "Websitesuche", boost: "Diese Website hochstufen", demote: "Diese Website herabstufen", block: "Diese Website blockieren",
       copy: "Link kopieren", copied: "Kopiert", verify: "Bestätigen"
     },
     fr: {
       visit: "Ouvrir le site", openImg: "Ouvrir l'image", reverse: "Rechercher cette image sur %s", similar: "Images similaires", related: "Recherches associées", web: "Tout", forums: "Forums", images: "Images", videos: "Vidéos", none: "Aucun résultat", wait: "Recherche",
-      found: "Trouvé par", boost: "Mettre ce site en avant", demote: "Reléguer ce site", block: "Bloquer ce site",
+      found: "Trouvé par", links: "Lié depuis des sites", insite: "Recherche sur le site", boost: "Mettre ce site en avant", demote: "Reléguer ce site", block: "Bloquer ce site",
       copy: "Copier le lien", copied: "Copié", verify: "Vérifier"
     },
     es: {
       visit: "Abrir sitio", openImg: "Abrir imagen", reverse: "Buscar esta imagen en %s", similar: "Imágenes similares", related: "Búsquedas relacionadas", web: "Todo", forums: "Foros", images: "Imágenes", videos: "Vídeos", none: "Sin resultados", wait: "Buscando",
-      found: "Encontrado por", boost: "Destacar este sitio", demote: "Bajar este sitio", block: "Bloquear este sitio",
+      found: "Encontrado por", links: "Enlazado desde sitios", insite: "Búsqueda en el sitio", boost: "Destacar este sitio", demote: "Bajar este sitio", block: "Bloquear este sitio",
       copy: "Copiar enlace", copied: "Copiado", verify: "Verificar"
     },
     pt: {
       visit: "Abrir site", openImg: "Abrir imagem", reverse: "Pesquisar esta imagem no %s", similar: "Imagens semelhantes", related: "Pesquisas relacionadas", web: "Tudo", forums: "Fóruns", images: "Imagens", videos: "Vídeos", none: "Nenhum resultado", wait: "Pesquisando",
-      found: "Encontrado por", boost: "Destacar este site", demote: "Rebaixar este site", block: "Bloquear este site",
+      found: "Encontrado por", links: "Link de outros sites", insite: "Busca no site", boost: "Destacar este site", demote: "Rebaixar este site", block: "Bloquear este site",
       copy: "Copiar link", copied: "Copiado", verify: "Verificar"
     },
     ru: {
       visit: "Открыть сайт", openImg: "Открыть изображение", reverse: "Искать изображение в %s", similar: "Похожие изображения", related: "Похожие запросы", web: "Все", forums: "Форумы", images: "Картинки", videos: "Видео", none: "Ничего не найдено", wait: "Поиск",
-      found: "Нашли", boost: "Поднять этот сайт", demote: "Опустить этот сайт", block: "Заблокировать этот сайт",
+      found: "Нашли", links: "Ссылки с сайтов", insite: "Поиск по сайту", boost: "Поднять этот сайт", demote: "Опустить этот сайт", block: "Заблокировать этот сайт",
       copy: "Копировать ссылку", copied: "Скопировано", verify: "Подтвердить"
     }
   };
@@ -240,6 +240,13 @@ main.vids { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px
   var q = params.get("q") || "";
   var tab = ["forums", "images", "videos"].indexOf(params.get("tab")) >= 0 ? params.get("tab") : "web";
   document.title = q + " - Mojinga";
+  ({ images: ["https://th.bing.com", "https://encrypted-tbn0.gstatic.com", "https://encrypted-tbn1.gstatic.com", "https://encrypted-tbn2.gstatic.com", "https://encrypted-tbn3.gstatic.com"],
+     videos: ["https://tse1.mm.bing.net", "https://i.ytimg.com"] }[tab] || []).forEach(function (o) {
+    var l = document.createElement("link");
+    l.rel = "preconnect";
+    l.href = o;
+    document.head.appendChild(l);
+  });
 
   var tabs = document.getElementById("tabs");
   [["web", L.web], ["images", L.images], ["videos", L.videos], ["forums", L.forums]].forEach(function (t) {
@@ -254,10 +261,24 @@ main.vids { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px
   qin.value = q;
   (function () {
     var box = document.getElementById("qin"), timer = 0, last = "";
+    var warmed = 0;
+    function warm() {
+      if (Date.now() - warmed < 60000) return;
+      warmed = Date.now();
+      fetch("/api/warm").catch(function () {});
+    }
+    box.addEventListener("focus", warm);
+    var full = 0;
     box.addEventListener("input", function () {
+      warm();
       clearTimeout(timer);
+      clearTimeout(full);
       var v = box.value.trim();
-      if (v.length < 3 || v === last) return;
+      if (v.length < 3) return;
+      full = setTimeout(function () {
+        fetch("/api/prefetch?full=1&q=" + encodeURIComponent(v) + (tab === "web" ? "" : "&tab=" + tab)).catch(function () {});
+      }, 800);
+      if (v === last) return;
       timer = setTimeout(function () {
         last = v;
         fetch("/api/prefetch?q=" + encodeURIComponent(v)).catch(function () {});
@@ -336,7 +357,7 @@ main.vids { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px
       engines.appendChild(c);
     });
     var settled = done || hasResults;
-    bar.style.width = settled ? "100%" : (total ? Math.round(finished * 100 / total) : 0) + "%";
+    bar.style.width = settled ? "100%" : Math.max(8, total ? Math.round(finished * 100 / total) : 0) + "%";
     bar.style.opacity = settled ? "0" : "1";
   }
 
@@ -364,38 +385,9 @@ main.vids { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px
     return Math.max(0.55, Math.min(2.4, w / h)).toFixed(3);
   }
 
-  function flushTiles() {
-    while (tileQueue.length && tileQueue[0].ready) {
-      var it = tileQueue.shift();
-      if (!it.skip) list.appendChild(card(it.r));
-    }
-  }
-
   function put(r) {
-    if (tab !== "images" || ratios[r.thumb]) {
-      if (tab === "images" && tileQueue.length) {
-        tileQueue.push({ r: r, ready: true });
-        flushTiles();
-      } else {
-        list.appendChild(card(r));
-      }
-      return;
-    }
-    var it = { r: r, ready: false };
-    tileQueue.push(it);
-    var my = tileGen, im = new Image();
-    var fin = function (ok) {
-      if (ok && im.naturalWidth && im.naturalHeight) ratios[r.thumb] = ratioOf(im.naturalWidth, im.naturalHeight);
-      if (it.ready || my !== tileGen) return;
-      else if (ok === false && !r.media) it.skip = true;
-      it.ready = true;
-      flushTiles();
-    };
-    im.onload = function () { fin(true); };
-    im.onerror = function () { fin(false); };
-    setTimeout(function () { fin(null); }, 1500);
-    im.referrerPolicy = "no-referrer";
-    im.src = r.thumb;
+    if (tab === "images" && r.ratio > 0 && !ratios[r.thumb]) ratios[r.thumb] = ratioOf(r.ratio, 1);
+    list.appendChild(card(r));
   }
 
   function tile(r) {
@@ -410,10 +402,8 @@ main.vids { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px
     var img = thumb(r.thumb, "pic", r.media);
     img.title = r.title || r.host;
     img.addEventListener("load", function () {
-      if (!img.naturalWidth || !img.naturalHeight) return;
-      var ratio = ratioOf(img.naturalWidth, img.naturalHeight);
-      ratios[key] = ratio;
-      a.style.setProperty("--r", ratio);
+      if (ratios[key] || !img.naturalWidth || !img.naturalHeight) return;
+      ratios[key] = ratioOf(img.naturalWidth, img.naturalHeight);
     });
     a.appendChild(img);
     return a;
@@ -564,6 +554,13 @@ main.vids { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px
     fav.textContent = "";
     favicon(fav, r.host);
     vimg.style.opacity = "1";
+    var locked = false;
+    vimg.style.aspectRatio = ratios[r.thumb] ? String(ratios[r.thumb]) : "";
+    vimg.onload = function () {
+      if (locked || token !== vtoken || !vimg.naturalWidth || !vimg.naturalHeight) return;
+      locked = true;
+      vimg.style.aspectRatio = String(vimg.naturalWidth / vimg.naturalHeight);
+    };
     vimg.src = r.thumb;
     if (r.media && r.media !== r.thumb) {
       var big = new Image();
@@ -598,6 +595,7 @@ main.vids { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px
     b.addEventListener("click", function () {
       vlist = all.items;
       vindex = all.items.indexOf(x);
+      try { history.pushState({ viewer: 1, item: slim(x) }, ""); } catch (err) {}
       fillViewer(x);
     });
     return b;
@@ -914,7 +912,13 @@ main.vids { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px
 
   window.addEventListener("popstate", function (e) {
     if (e.state && e.state.viewer && e.state.item) {
-      if (viewer.className.indexOf("on") < 0) openViewer(e.state.item, null, true);
+      var it = e.state.item;
+      if (viewer.className.indexOf("on") < 0) openViewer(it, null, true);
+      else if (!vcur || (vcur.media || vcur.thumb) !== (it.media || it.thumb)) {
+        vlist = [it];
+        vindex = 0;
+        fillViewer(it);
+      }
       return;
     }
     hideViewer();
@@ -978,7 +982,6 @@ main.vids { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px
         empty.innerHTML = MASCOT;
         empty.appendChild(document.createTextNode(L.none));
       } else {
-        empty.appendChild(el("i", "spin"));
         empty.setAttribute("aria-label", L.wait);
       }
       list.appendChild(empty);
@@ -1093,10 +1096,24 @@ main.vids { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px
     requestAnimationFrame(function () { window.scrollTo(0, y); });
   }
 
+  var moreAt = 0, probeAt = 0;
   function checkMore() {
-    if (!q || !done || !canMore || loadingMore || !shownKeys) return;
+    if (loadingMore && Date.now() - moreAt > 20000) loadingMore = false;
+    if (!q || !done || loadingMore || !shownKeys || document.hidden) return;
     if (moreEl.getBoundingClientRect().top > window.innerHeight * 4) return;
+    if (!canMore) {
+      if (Date.now() - probeAt < 4000) return;
+      probeAt = Date.now();
+      var at = seq;
+      fetch(url(null)).then(function (r) { return r.json(); }).then(function (data) {
+        if (at !== seq || loadingMore) return;
+        version = data.v;
+        apply(data, false);
+      }).catch(function () {});
+      return;
+    }
     loadingMore = true;
+    moreAt = Date.now();
     stable = shownKeys.split("\n").length;
     moreEl.className = "loadmore on";
     var my = ++seq;
@@ -1108,10 +1125,23 @@ main.vids { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px
     }).catch(function () {
       loadingMore = false;
       moreEl.className = "loadmore";
+      setTimeout(checkMore, 1500);
     });
   }
 
-  window.addEventListener("scroll", checkMore, { passive: true });
+  if ("IntersectionObserver" in window) {
+    new IntersectionObserver(function (entries) {
+      if (entries[entries.length - 1].isIntersecting) checkMore();
+    }, { rootMargin: "0px 0px 400% 0px" }).observe(moreEl);
+  }
+  var moreFrame = 0;
+  window.addEventListener("scroll", function () {
+    if (moreFrame) return;
+    moreFrame = requestAnimationFrame(function () { moreFrame = 0; checkMore(); });
+  }, { passive: true });
+  document.addEventListener("visibilitychange", function () {
+    if (!document.hidden) setTimeout(checkMore, 300);
+  });
 
   function poll() {
     var my = ++seq;
@@ -1171,7 +1201,7 @@ main.vids { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px
     r.found.forEach(function (id) {
       var item = el("span");
       item.appendChild(logo(id));
-      item.appendChild(document.createTextNode(names[id] || id));
+      item.appendChild(document.createTextNode((id === "links" || id === "insite") && L[id] || names[id] || id));
       found.appendChild(item);
     });
     info.appendChild(found);
@@ -1219,8 +1249,17 @@ main.vids { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px
   if (q) {
     var reloaded = false;
     try { reloaded = performance.getEntriesByType("navigation")[0].type === "reload"; } catch (err) {}
-    renderList([]);
-    refresh(false, reloaded || params.get("fresh") === "1");
+    var pre = window.__mjInitial;
+    if (pre && !reloaded && navType !== "back_forward" && params.get("fresh") !== "1") {
+      bar.style.opacity = "1";
+      void bar.offsetWidth;
+      version = pre.v;
+      apply(pre, true);
+      if (!pre.done || pre.nichesWait) poll();
+    } else {
+      renderList([]);
+      refresh(false, reloaded || params.get("fresh") === "1");
+    }
   }
 })();
   (function () {

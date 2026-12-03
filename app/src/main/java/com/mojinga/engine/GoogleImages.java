@@ -59,7 +59,8 @@ class GoogleImages extends Engine {
             Matcher p = PAGE.matcher(body).region(m.end(), end);
             if (!p.find()) continue;
             seen.add(media);
-            addMedia(out, unescape(p.group(1)), unescape(p.group(2)), thumb, media, null, null);
+            double h = Double.parseDouble(m.group(2)), w = Double.parseDouble(m.group(3));
+            addMedia(out, unescape(p.group(1)), unescape(p.group(2)), thumb, media, null, null, h > 0 ? w / h : 0);
         }
         return out;
     }

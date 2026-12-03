@@ -24,6 +24,105 @@ public class Http {
         }
     }
 
+    public static final class Stopped extends IOException {
+        public Stopped() {
+            super("stopped, a newer search took over");
+        }
+    }
+
+    private interface Call<T> {
+        T run() throws IOException;
+    }
+
+    private static final ThreadLocal<java.util.function.BooleanSupplier> STOP = new ThreadLocal<>();
+
+    protected static boolean stopRequested() {
+        java.util.function.BooleanSupplier s = STOP.get();
+        return s != null && s.getAsBoolean();
+    }
+
+    private static void checkStop() throws Stopped {
+        java.util.function.BooleanSupplier s = STOP.get();
+        if (s != null && s.getAsBoolean()) throw new Stopped();
+    }
+
+    public static final class Guarded extends Http {
+        private final Http base;
+        private final java.util.function.BooleanSupplier stop;
+
+        public Guarded(Http base, java.util.function.BooleanSupplier stop) {
+            super(base.proxy, base.timeoutMs);
+            this.base = base;
+            this.stop = stop;
+        }
+
+        public Http base() {
+            return base;
+        }
+
+        private <T> T guard(Call<T> call) throws IOException {
+            if (stop.getAsBoolean()) throw new Stopped();
+            java.util.function.BooleanSupplier before = STOP.get();
+            STOP.set(stop);
+            try {
+                return call.run();
+            } finally {
+                if (before == null) STOP.remove();
+                else STOP.set(before);
+            }
+        }
+
+        @Override
+        public String get(String url, Map<String, String> headers) throws IOException {
+            return guard(() -> base.get(url, headers));
+        }
+
+        @Override
+        public String post(String url, Map<String, String> headers, String body) throws IOException {
+            return guard(() -> base.post(url, headers, body));
+        }
+
+        @Override
+        public byte[] bytes(String url, int limit) throws IOException {
+            return guard(() -> base.bytes(url, limit));
+        }
+
+        @Override
+        public byte[] prefix(String url, int limit) throws IOException {
+            return guard(() -> base.prefix(url, limit));
+        }
+
+        @Override
+        public String page(String url, String ready) throws IOException {
+            return guard(() -> base.page(url, ready));
+        }
+
+        @Override
+        public String page(String url, String ready, String extract) throws IOException {
+            return guard(() -> base.page(url, ready, extract));
+        }
+
+        @Override
+        public String location(String url, String referer) throws IOException {
+            return guard(() -> base.location(url, referer));
+        }
+
+        @Override
+        public String[] locate(String url, String referer, boolean cookies) throws IOException {
+            return guard(() -> base.locate(url, referer, cookies));
+        }
+
+        @Override
+        protected String cookie(String url) {
+            return base.cookie(url);
+        }
+
+        @Override
+        protected String agent(String url) {
+            return base.agent(url);
+        }
+    }
+
     private final Proxy proxy;
     private final int timeoutMs;
 
@@ -65,6 +164,7 @@ public class Http {
     }
 
     public String[] locate(String url, String referer, boolean cookies) throws IOException {
+        checkStop();
         HttpURLConnection c = (HttpURLConnection) new URL(url).openConnection(proxy);
         try {
             c.setConnectTimeout(timeoutMs);
@@ -109,6 +209,7 @@ public class Http {
 
     protected byte[] request(String method, String url, Map<String, String> headers, String body, int limit)
             throws IOException {
+        checkStop();
         HttpURLConnection c = (HttpURLConnection) new URL(url).openConnection(proxy);
         try {
             c.setRequestMethod(method);
@@ -130,6 +231,7 @@ public class Http {
                 }
             }
             int code = c.getResponseCode();
+            checkStop();
             if (code == 403 || code == 429 || code == 503) {
                 throw new Blocked(code, "HTTP " + code + " from " + c.getURL().getHost());
             }
@@ -139,6 +241,7 @@ public class Http {
             ByteArrayOutputStream buf = new ByteArrayOutputStream();
             byte[] chunk = new byte[16384];
             for (int n; (n = in.read(chunk)) > 0; ) {
+                checkStop();
                 buf.write(chunk, 0, n);
                 if (limit > 0 && buf.size() > limit) {
                     in.close();

@@ -23,6 +23,8 @@ public final class Ranker {
     private static final java.util.regex.Pattern ADULT_SIGN = java.util.regex.Pattern.compile(
             "porn|xxx|sex|nsfw|hentai|nude|naked|fuck|erotic|fetish|milf|onlyfans|boob|tits|pussy|cock|dick|cum|horny|slut"
             + "|bdsm|kink|escort|18\\+|adult|nackt|sikis|seks|rule34|r34|jav|doujin|ecchi|lewd|camgirl|stripchat|chaturbate");
+    private static final java.util.regex.Pattern ADULT_TITLE = java.util.regex.Pattern.compile(
+            "\\b(porn\\w*|hentai|xxx|nsfw|onlyfans|rule34|pornhwa|sex)\\b");
     private static volatile Set<String> adultSites = java.util.Collections.emptySet();
 
     public static void loadAdultSites(java.io.InputStream in) throws java.io.IOException {
@@ -36,7 +38,7 @@ public final class Ranker {
         adultSites = out;
     }
 
-    private static boolean adultSite(String host) {
+    static boolean adultSite(String host) {
         if (host == null) return false;
         String h = host.toLowerCase(java.util.Locale.ROOT);
         Set<String> set = adultSites;
@@ -68,6 +70,28 @@ public final class Ranker {
             "ve", "bir", "bu", "ile", "için", "icin", "nasıl", "nasil", "ne", "nedir", "mi", "mı"));
 
     private final Map<String, Engine> engines = new HashMap<>();
+
+    private static final List<String> ENGINE_ORDER = java.util.Arrays.asList(
+            "direct", "google", "bing", "yandex", "yep", "ddg", "mojeek", "brave", "marginalia", "mwmbl", "index", "links", "insite");
+
+    private static final java.util.Set<String> WEAK_ENGINES = new java.util.HashSet<>(java.util.Arrays.asList("marginalia", "mwmbl", "index"));
+    private static final int WEAK_OFFSET = 8;
+
+    private static long slot(Result r) {
+        long best = Long.MAX_VALUE;
+        for (Map.Entry<String, Integer> e : r.found.entrySet()) {
+            int at = ENGINE_ORDER.indexOf(e.getKey());
+            if (at < 0) at = ENGINE_ORDER.size();
+            int pos = Math.max(0, e.getValue()) + (WEAK_ENGINES.contains(e.getKey()) ? WEAK_OFFSET : 0);
+            long key = (long) pos * 64 + at;
+            if (key < best) best = key;
+        }
+        return best;
+    }
+
+    private static double ruleOf(Rules rules, Result r) {
+        return rules == null ? 1 : rules.factor(r.host);
+    }
 
     public Ranker(Collection<Engine> list) {
         for (Engine e : list) engines.put(e.id, e);
@@ -118,7 +142,7 @@ public final class Ranker {
             double rule = rules == null ? 1 : rules.factor(r.host);
             if (rule <= 0) continue;
             double cover = coverage(r, terms);
-            if (cover == 0 || terms.size() >= 2 && cover < 0.34) continue;
+            if (!r.found.containsKey(com.mojinga.engine.SmallWeb.ID) && (cover == 0 || terms.size() >= 2 && cover < 0.34)) continue;
             if (!ops.accepts(r.title, r.snippet, r.url, r.host)) continue;
             if (farm(r) || DEAD.matcher(r.title).find()) continue;
             if (adultQuery && !adultSite(r.host) && !ADULT_SIGN.matcher(fold(r.title + " " + r.snippet + " " + r.url)).find()) continue;
@@ -146,22 +170,31 @@ public final class Ranker {
             StringBuilder own = new StringBuilder();
             for (Result r : kept) {
                 if (!label(r.host).equals(name)) continue;
-                r.score *= home(r.url) ? 5 : 1.6;
                 own.append(r.title).append(' ').append(r.snippet).append(' ');
             }
             if (Lang.detect(own.toString()).equals("tr")) trQuery = true;
-            if (topicWords != null && siteFamilies(kept, name) >= 2) {
+            if (terms.size() == 1 && topicWords != null && siteFamilies(kept, name) >= 2) {
                 kept.removeIf(r -> !label(r.host).equals(name) && !aboutSite(r, site, name, topicWords));
             }
         }
-        kept.sort((a, b) -> Double.compare(b.score, a.score));
+        if (s >= 0.95) kept.removeIf(r -> r.kind == Sites.Kind.SEO || r.kind == Sites.Kind.PLATFORM);
+        kept.sort((a, b) -> {
+            double ra = ruleOf(rules, a), rb = ruleOf(rules, b);
+            int ga = ra > 1 ? 0 : ra < 1 ? 2 : 1, gb = rb > 1 ? 0 : rb < 1 ? 2 : 1;
+            if (ga != gb) return Integer.compare(ga, gb);
+            return Long.compare(slot(a), slot(b));
+        });
         List<Result> strong = new ArrayList<>();
         List<Result> weak = new ArrayList<>();
         String mainLang = mainLang(kept);
+        int adultCount = 0;
+        for (Result r : kept) if (adultLooking(r)) adultCount++;
+        boolean adultContext = adultQuery || adultCount * 4 >= kept.size();
         for (Result r : kept) {
             if (foreign(r, mainLang) && r.found.size() < 2) continue;
             boolean offLang = !trQuery && Lang.detect(r.title + " " + r.snippet).equals("tr");
-            (weakOnly(r) && !titled(r, terms) || foreign(r, mainLang) || offLang ? weak : strong).add(r);
+            boolean offAdult = !adultContext && adultLooking(r);
+            (weakOnly(r) && !titled(r, terms) || foreign(r, mainLang) || offLang || offAdult ? weak : strong).add(r);
         }
         List<Result> out = spread(strong, squash(fold(whole)));
         out.addAll(weak);
@@ -238,16 +271,6 @@ public final class Ranker {
             for (String id : r.found.keySet()) if (!WEAK_INDEX.contains(id)) fam.add(family(id));
         }
         return fam.size();
-    }
-
-    private static boolean home(String url) {
-        try {
-            java.net.URI u = java.net.URI.create(url);
-            String path = u.getRawPath();
-            return (path == null || path.isEmpty() || path.equals("/")) && u.getRawQuery() == null;
-        } catch (IllegalArgumentException e) {
-            return false;
-        }
     }
 
     private static boolean aboutSite(Result r, String site, String name, List<String> topic) {
@@ -351,6 +374,10 @@ public final class Ranker {
         } catch (IllegalArgumentException e) {
             return false;
         }
+    }
+
+    private static boolean adultLooking(Result r) {
+        return adultSite(r.host) || ADULT_TITLE.matcher(fold(r.title)).find();
     }
 
     private static String mainLang(List<Result> kept) {
@@ -522,14 +549,9 @@ public final class Ranker {
             for (Result r : other) if (room > 0) { top.add(r); room--; }
             for (int i = 0; i < named.size() && i < PER_HOST * 3; i++) if (!top.contains(named.get(i))) late.add(named.get(i));
         }
-        List<Result> head = new ArrayList<>();
-        List<Result> tail = new ArrayList<>();
-        for (Result r : sorted) {
-            if (top.contains(r)) head.add(r);
-            else if (late.contains(r)) tail.add(r);
-        }
-        head.addAll(tail);
-        return head;
+        List<Result> out = new ArrayList<>();
+        for (Result r : sorted) if (top.contains(r) || late.contains(r)) out.add(r);
+        return out;
     }
 
     private static boolean named(Result r, String subject) {

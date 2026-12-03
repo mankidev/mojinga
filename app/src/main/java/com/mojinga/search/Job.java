@@ -22,6 +22,7 @@ public final class Job {
     private static final int MAX_PAGES = 5;
     private static final long SETTLE_MIN_MS = 1000;
     private static final long SETTLE_MAX_MS = 4500;
+    private static final long IMAGES_GOOGLE_WAIT_MS = 2000;
     private static final long READY_MS = 4000;
     private static final int FREEZE_WEB = 6;
     private static final long EARLY_SHOW_MS = 700;
@@ -38,6 +39,8 @@ public final class Job {
     private static final Set<String> MAINSTREAM = Set.of("google", "bing", "ddg");
     private static final Set<String> PREFETCH = Set.of("google", "bing", "ddg");
     private static final long AFTER_FIRST_MS = 3000;
+    private static final long OUTLINKS_WAIT_MS = 6000;
+    private static final long OUTLINKS_MIN_MS = 4000;
     private static final java.util.concurrent.ScheduledExecutorService TIMER =
             java.util.concurrent.Executors.newSingleThreadScheduledExecutor(r -> {
                 Thread t = new Thread(r, "job-timer");
@@ -65,6 +68,11 @@ public final class Job {
     private final long started = System.currentTimeMillis();
     public final long born = started;
     public volatile long firstShownMs = -1;
+    public volatile long adoptedMs = -1;
+    public volatile long askedMs = -1;
+    private volatile boolean stopped;
+    public volatile java.util.function.Consumer<List<Hit>> onHits;
+    private volatile boolean stoppedEarly;
     private long pageStarted = started;
     private List<String> frozen;
     private int lastPage = 1;
@@ -94,7 +102,7 @@ public final class Job {
 
     public Job(Meta meta, Http http, String text, Tab tab) {
         this.meta = meta;
-        this.http = http;
+        this.http = new Http.Guarded(http, () -> stopped);
         this.query = new Query(text);
         this.tab = tab;
         pages.add(new ArrayList<>());
@@ -111,6 +119,82 @@ public final class Job {
                 if (strongFirst() >= 1) startNiches();
             }
         }, NICHE_START_MS, java.util.concurrent.TimeUnit.MILLISECONDS);
+        if (tab == Tab.WEB || tab == Tab.FORUMS) startOutlinks();
+        if (tab == Tab.WEB) startSuggest();
+    }
+
+    private volatile List<String> suggested = new ArrayList<>();
+
+    private void startSuggest() {
+        if (Ops.link(query.text) != null) return;
+        String url = "https://suggestqueries.google.com/complete/search?client=firefox&hl=" + (query.turkish() ? "tr" : java.util.Locale.getDefault().getLanguage())
+                + "&q=" + java.net.URLEncoder.encode(query.text.trim(), java.nio.charset.StandardCharsets.UTF_8);
+        Thread t = new Thread(() -> {
+            try {
+                com.grack.nanojson.JsonArray list = com.grack.nanojson.JsonParser.array().from(http.get(url, new HashMap<>())).getArray(1);
+                List<String> out = new ArrayList<>();
+                for (int i = 0; list != null && i < list.size(); i++) {
+                    String s = list.getString(i);
+                    if (s != null && !s.isBlank()) out.add(s.trim());
+                }
+                suggested = out;
+            } catch (java.io.IOException | com.grack.nanojson.JsonParserException | RuntimeException ignored) {
+            }
+        }, "suggest");
+        t.setDaemon(true);
+        t.start();
+    }
+
+    private volatile List<String> outlinksLog;
+
+    public List<String> outlinksLog() {
+        List<String> l = outlinksLog;
+        if (l == null) return null;
+        synchronized (l) {
+            return new ArrayList<>(l);
+        }
+    }
+
+    private void startOutlinks() {
+        Ops ops = Ops.parse(query.text);
+        if (ops.url != null || !ops.sites.isEmpty()) return;
+        int others = expected;
+        expected += 2;
+        Thread t = new Thread(() -> {
+            long t0 = System.nanoTime();
+            boolean[] sent = {false};
+            List<Hit> links = new ArrayList<>();
+            try {
+                long end = System.currentTimeMillis() + OUTLINKS_WAIT_MS;
+                int v = -1;
+                while (System.currentTimeMillis() < end) {
+                    synchronized (this) {
+                        if (statuses.size() >= others || settled() && System.currentTimeMillis() - started >= OUTLINKS_MIN_MS) break;
+                    }
+                    await(v, 400);
+                    v = version();
+                }
+                Outlinks.Found f = Outlinks.collect(web(0.5, null), http, query.text, saving, hits -> {
+                    if (tab == Tab.FORUMS) hits.removeIf(h -> !Sites.forumLike(h.url));
+                    sent[0] = true;
+                    deliver(0, new Meta.Status(Outlinks.INSITE, hits.size(), (System.nanoTime() - t0) / 1_000_000, null, false), hits);
+                });
+                links = f.links;
+                outlinksLog = f.log;
+                if (tab == Tab.FORUMS) links.removeIf(h -> !Sites.forumLike(h.url));
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            } catch (RuntimeException ignored) {
+            } finally {
+                if (outlinksLog == null) outlinksLog = new ArrayList<>(List.of("stopped before finishing"));
+                long ms = (System.nanoTime() - t0) / 1_000_000;
+                if (!sent[0]) deliver(0, new Meta.Status(Outlinks.INSITE, 0, ms, null, false), new ArrayList<>());
+                deliver(0, new Meta.Status(Outlinks.LINKS, links.size(), ms, null, false), links);
+            }
+        }, "mojinga-outlinks");
+        t.setDaemon(true);
+        t.setPriority(Thread.MIN_PRIORITY);
+        t.start();
     }
 
     private void afterFirst() {
@@ -118,10 +202,20 @@ public final class Job {
         afterFirstDone = true;
         if (tab != Tab.WEB) return;
         if (mentionSite == null && !firstHits.isEmpty()) mentions(new ArrayList<>(firstHits));
-        if (!saving && pages.size() == 1 && lastPage == 1) prefetch();
+        if (!saving && pages.size() == 1 && lastPage == 1 && !prefetchPlanned) {
+            prefetchPlanned = true;
+            TIMER.schedule(() -> {
+                synchronized (Job.this) {
+                    if (!stopped && pages.size() == 1 && lastPage == 1) prefetch();
+                }
+            }, PREFETCH_DELAY_MS, java.util.concurrent.TimeUnit.MILLISECONDS);
+        }
         version++;
         notifyAll();
     }
+
+    private static final long PREFETCH_DELAY_MS = 4000;
+    private boolean prefetchPlanned;
 
     private void prefetch() {
         pages.add(new ArrayList<>());
@@ -159,6 +253,8 @@ public final class Job {
 
     private synchronized void deliver(int index, Meta.Status status, List<Hit> batch) {
         if (status.blocked) blockedEngines.add(status.engine);
+        java.util.function.Consumer<List<Hit>> seen = onHits;
+        if (seen != null && batch != null && !batch.isEmpty() && tab.vertical() == Engine.Vertical.WEB) seen.accept(batch);
         if (index == 0) {
             statuses.add(status);
         } else {
@@ -332,7 +428,7 @@ public final class Job {
     private final Map<String, Set<Integer>> phraseTagPages = new HashMap<>();
     private static final java.util.regex.Pattern NO_TAG = java.util.regex.Pattern.compile(
             "(^|[^\\p{L}])(lesbian\\w*|lesbo\\w*|lesbisch\\w*|lesben|lezbiyen\\w*|gay|gays|gey|schwul\\w*)([^\\p{L}]|$)");
-    private static final long NICHE_START_MS = 1200;
+    private static final long NICHE_START_MS = 2500;
     private final Set<String> nicheUsed = new HashSet<>();
     private boolean lastWasNiche;
     private List<String> nicheRanked;
@@ -359,7 +455,7 @@ public final class Job {
         Map<String, Integer> best = new HashMap<>();
         Map<String, String> urlOf = new HashMap<>();
         for (Hit h : pages.get(0)) {
-            if (h.url == null || !mentionsAll(h.title + " " + h.snippet + " " + h.url, terms)) continue;
+            if (h.url == null || h.go != null || !mentionsAll(h.title + " " + h.snippet + " " + h.url, terms)) continue;
             String key = Sites.key(h.url);
             engines.computeIfAbsent(key, k -> new HashSet<>()).add(h.engine);
             best.merge(key, h.position, Math::min);
@@ -388,6 +484,7 @@ public final class Job {
         nichesStarted = true;
         if (saving) log("mobile data: " + max + " pages, " + SAVER_NICHE_BYTES / 1000 + " KB each at most");
         Thread t = new Thread(() -> collectNiches(urls, max), "niches");
+        t.setPriority(Thread.MIN_PRIORITY);
         t.setDaemon(true);
         t.start();
     }
@@ -801,6 +898,7 @@ public final class Job {
             for (String p : phraseQueries()) addQuery(out, p);
             for (String k : keywordQueries()) addQuery(out, k);
         }
+        if (out.size() < 4) for (String s : suggested) if (out.size() < MAX_RELATED) addQuery(out, s);
         return out.size() > MAX_RELATED ? new ArrayList<>(out.subList(0, MAX_RELATED)) : out;
     }
 
@@ -1085,7 +1183,7 @@ public final class Job {
         if (age >= SETTLE_MAX_MS) return true;
         if (tab == Tab.IMAGES && expected > 1 && statuses.stream().noneMatch(st -> st.engine.equals("googleimg"))) {
             boolean other = statuses.stream().anyMatch(st -> st.engine.equals("bingimg") && st.count > 0);
-            return age >= (other ? SETTLE_MAX_MS : 9000);
+            return age >= (other ? IMAGES_GOOGLE_WAIT_MS : 9000);
         }
         int main = 0, fast = 0;
         boolean cached = false;
@@ -1099,6 +1197,24 @@ public final class Job {
         if (cached || main >= 2 || main >= 1 && fastExpected > 0 && fast >= fastExpected) return true;
         if (main >= 1 && age >= EARLY_SHOW_MS) return true;
         return age >= SETTLE_MIN_MS && statuses.size() * 10 >= expected * 6;
+    }
+
+    public synchronized void stop() {
+        if (stopped) return;
+        stoppedEarly = !done();
+        stopped = true;
+    }
+
+    public boolean stopped() {
+        return stopped;
+    }
+
+    public boolean stoppedEarly() {
+        return stopped && stoppedEarly;
+    }
+
+    public void resume() {
+        stopped = false;
     }
 
     public synchronized void unfreeze() {

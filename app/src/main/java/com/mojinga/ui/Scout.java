@@ -32,8 +32,9 @@ import java.util.regex.Pattern;
 
 final class Scout extends Http {
     private static final long FIRST_LOOK_MS = 250;
-    private static final long LOOK_EVERY_MS = 150;
-    private static final long GIVE_UP_MS = 10000;
+    private static final long MARK_WAIT_MS = 300;
+    private static final long LOOK_EVERY_MS = 250;
+    private static final long GIVE_UP_MS = 7000;
     private static final long STALE_MS = 1200;
     private static final Pattern HEAVY = Pattern.compile(
             "\\.(css|woff2?|ttf|otf|eot|png|jpe?g|gif|webp|avif|svg|ico|mp4|webm|m4s|m3u8|mp3|ogg)(\\?|$)",
@@ -46,7 +47,7 @@ final class Scout extends Http {
     private static final long CHALLENGED_FOR_MS = 10 * 60 * 1000;
     private static final Set<String> SAME_UA = Set.of("api.yep.com", "yep.com");
     private static final Set<String> PLAIN_OK = Set.of("html.duckduckgo.com", "search.brave.com", "www.mojeek.com", "www.bing.com");
-    private static final Set<String> NO_SCRIPTS = Set.of("yandex.com", "yandex.com.tr");
+    private static final Set<String> NO_SCRIPTS = Set.of("yandex.com", "yandex.com.tr", "www.bing.com", "www.bing.com#img");
 
     private final Semaphore slots = new Semaphore(SLOTS, true);
     private final Activity act;
@@ -90,12 +91,44 @@ final class Scout extends Http {
         return h;
     }
 
+    private static final long PRECONNECT_EVERY_MS = 60_000;
+    private static String preconnectJs(String origin) {
+        return "(function(){var h=document.head||document.documentElement;if(!h)return;"
+                + "var l=document.createElement('link');l.rel='preconnect';l.href=" + jsString(origin) + ";h.appendChild(l)})()";
+    }
+    private long preconnectedAt;
+
+    void preconnect() {
+        long now = System.currentTimeMillis();
+        synchronized (this) {
+            if (now - preconnectedAt < PRECONNECT_EVERY_MS) return;
+            preconnectedAt = now;
+        }
+        act.runOnUiThread(() -> {
+            for (Map.Entry<String, WebView> e : views.entrySet()) {
+                String site = e.getKey().replaceAll("#.*$", "");
+                e.getValue().evaluateJavascript(preconnectJs("https://" + site), null);
+            }
+        });
+    }
+
+    private static final long WARM_IDLE_MS = 4000;
+    private final Set<String> busy = new java.util.HashSet<>();
+
+    private void idleLater(String key, long ms) {
+        ui.postDelayed(() -> {
+            WebView v = views.get(key);
+            if (v != null && !busy.contains(key)) v.onPause();
+        }, ms);
+    }
+
     void warm(Iterable<String> urls) {
         act.runOnUiThread(() -> {
             for (String url : urls) {
                 String key = Uri.parse(url).getHost();
                 if (key == null || views.containsKey(key)) continue;
                 view(key).loadUrl(url, langHeaders(url));
+                idleLater(key, WARM_IDLE_MS);
             }
         });
     }
@@ -166,12 +199,12 @@ final class Scout extends Http {
     @Override
     public String page(String url, String ready, String extract) throws IOException {
         String site = Uri.parse(url).getHost();
-        String key = site == null ? null : url.contains("udm=2") || url.contains("tbm=isch") ? site + "#img" : url.contains("udm=7") ? site + "#vid" : site;
+        String key = site == null ? null : url.contains("udm=2") || url.contains("tbm=isch") || url.contains("bing.com/images/") ? site + "#img" : url.contains("udm=7") ? site + "#vid" : site;
         Object lock;
         synchronized (locks) {
             lock = locks.computeIfAbsent(key, k -> new Object());
         }
-        boolean plainOk = PLAIN_OK.contains(site);
+        boolean plainOk = PLAIN_OK.contains(site) && !("www.bing.com".equals(site) && url.contains("first="));
         IOException plainFailed = null;
         if (plainOk) {
             try {
@@ -183,9 +216,14 @@ final class Scout extends Http {
             }
         }
         synchronized (lock) {
-            boolean got;
+            if (stopRequested()) throw new Http.Stopped();
+            boolean got = false;
             try {
-                got = slots.tryAcquire(GIVE_UP_MS, TimeUnit.MILLISECONDS);
+                long until = System.currentTimeMillis() + GIVE_UP_MS;
+                while (!got && System.currentTimeMillis() < until) {
+                    if (stopRequested()) throw new Http.Stopped();
+                    got = slots.tryAcquire(200, TimeUnit.MILLISECONDS);
+                }
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
                 throw new IOException("interrupted");
@@ -229,9 +267,9 @@ final class Scout extends Http {
             asked[0] = now;
             v.evaluateJavascript(last ? grab : probe, value -> {
                 asked[0] = 0;
-                String s = decode(value);
-                if ((s != null || last) && done.getCount() > 0) {
-                    html.set(s);
+                boolean has = value != null && !value.equals("null");
+                if ((has || last) && done.getCount() > 0) {
+                    html.set(has ? value : null);
                     done.countDown();
                 }
             });
@@ -239,13 +277,29 @@ final class Scout extends Http {
         String[] where = new String[1];
         act.runOnUiThread(() -> {
             WebView v = view(key);
-            v.evaluateJavascript("window.__mjOld=1", ignored -> {
+            busy.add(key);
+            v.onResume();
+            boolean[] begun = {false};
+            Runnable go = () -> {
+                if (begun[0] || done.getCount() == 0) return;
+                begun[0] = true;
                 v.loadUrl(url, langHeaders(url));
                 ui.postDelayed(look[0], FIRST_LOOK_MS);
-            });
+            };
+            v.evaluateJavascript("window.__mjOld=1", ignored -> go.run());
+            ui.postDelayed(go, MARK_WAIT_MS);
         });
         try {
-            if (!done.await(GIVE_UP_MS + 3000, TimeUnit.MILLISECONDS)) {
+            long until = System.currentTimeMillis() + GIVE_UP_MS + 3000;
+            boolean finished = false;
+            while (!finished && System.currentTimeMillis() < until) {
+                if (stopRequested()) {
+                    seen.put(url, key + " " + (System.currentTimeMillis() - start) + " ms STOPPED " + url + "\n");
+                    throw new Http.Stopped();
+                }
+                finished = done.await(150, TimeUnit.MILLISECONDS);
+            }
+            if (!finished) {
                 CountDownLatch at = new CountDownLatch(1);
                 act.runOnUiThread(() -> {
                     WebView v = views.get(key);
@@ -263,10 +317,15 @@ final class Scout extends Http {
             act.runOnUiThread(() -> {
                 ui.removeCallbacks(look[0]);
                 WebView v = views.get(key);
-                if (v != null) v.stopLoading();
+                busy.remove(key);
+                if (v != null) {
+                    v.stopLoading();
+                    v.loadUrl("about:blank");
+                    idleLater(key, 300);
+                }
             });
         }
-        String s = html.get();
+        String s = decode(html.get());
         seen.put(url, key + " " + (System.currentTimeMillis() - start) + " ms " + url + "\n" + (s == null ? "null" : s));
         if (s == null || s.isEmpty()) throw new IOException("empty page from " + key);
         if (s.charAt(0) == 'C') throw new Http.Blocked(202, "verification needed at " + key);
@@ -300,8 +359,9 @@ final class Scout extends Http {
         v.setClickable(false);
         v.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
         v.setAlpha(0f);
-        host.addView(v, 0, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.MATCH_PARENT));
+        android.util.DisplayMetrics dm = act.getResources().getDisplayMetrics();
+        host.addView(v, 0, new FrameLayout.LayoutParams(Math.min(dm.widthPixels, dm.heightPixels),
+                Math.max(dm.widthPixels, dm.heightPixels)));
         views.put(key, v);
         return v;
     }

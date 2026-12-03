@@ -61,15 +61,24 @@ public abstract class Engine {
         return false;
     }
 
+    public boolean passive() {
+        return false;
+    }
+
     public Vertical vertical() {
         return Vertical.WEB;
     }
 
     protected final void addMedia(List<Hit> out, String page, String title, String thumb, String media,
             String duration, String date) {
+        addMedia(out, page, title, thumb, media, duration, date, 0);
+    }
+
+    protected final void addMedia(List<Hit> out, String page, String title, String thumb, String media,
+            String duration, String date, double ratio) {
         if (page == null || thumb == null || !thumb.startsWith("https://")) return;
         if (!page.startsWith("http://") && !page.startsWith("https://")) return;
-        out.add(new Hit(id, out.size(), page, title, null, date, thumb, media, duration));
+        out.add(new Hit(id, out.size(), page, title, null, date, thumb, media, duration, null, ratio));
     }
 
     protected static void note(String id, String text) {
@@ -121,6 +130,9 @@ public abstract class Engine {
     public static List<Engine> all() {
         List<Engine> e = new ArrayList<>();
         e.add(new Direct());
+        e.add(new SmallWeb());
+        e.add(new Found("links", "Linked pages", 0.8, true));
+        e.add(new Found("insite", "Site search", 0.5, false));
         e.add(new Yandex());
         e.add(new Yep());
         e.add(new Mwmbl());

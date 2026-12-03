@@ -81,7 +81,9 @@ final class Local {
 
     synchronized void forget() {
         jobs.clear();
+        typed = null;
         icons.evictAll();
+        iconLoads.clear();
     }
 
     WebResourceResponse handle(Uri uri) {
@@ -92,8 +94,7 @@ final class Local {
                 case "":
                     return page("home.html");
                 case "/search":
-                    early(uri);
-                    return page("results.html");
+                    return results(early(uri));
                 case "/view":
                     return page("view.html");
                 case "/api/state":
@@ -104,8 +105,12 @@ final class Local {
                     return site(uri);
                 case "/api/debug":
                     return debug(uri);
+                case "/api/warm":
+                    warm();
+                    return respond("application/json", "{}".getBytes(StandardCharsets.UTF_8), 200, "OK");
                 case "/api/prefetch":
-                    prefetch(uri.getQueryParameter("q"));
+                    if ("1".equals(uri.getQueryParameter("full"))) prefetchJob(uri.getQueryParameter("q"), tabOf(uri.getQueryParameter("tab")));
+                    else prefetch(uri.getQueryParameter("q"));
                     return respond("application/json", "{}".getBytes(StandardCharsets.UTF_8), 200, "OK");
                 case "/api/icon":
                     return icon(uri.getQueryParameter("h"));
@@ -307,9 +312,16 @@ final class Local {
             if (!media) {
                 b.append("NICHES ").append(job.nichesPending() ? "still loading" : String.valueOf(job.niches())).append('\n');
                 for (String line : job.nicheLog()) b.append("  ").append(line).append('\n');
+                List<String> outlinks = job.outlinksLog();
+                b.append("OUTLINKS ").append(outlinks == null ? "still loading" : "").append('\n');
+                if (outlinks != null) for (String line : outlinks) b.append("  ").append(line).append('\n');
             }
             if (job.relatedQuery() != null) b.append("RELATED last=").append(job.relatedQuery()).append('\n');
-            if (job.firstShownMs >= 0) b.append("SHOWN first results ").append(job.firstShownMs).append(" ms after the search started\n");
+            b.append("SIMILAR more=").append(job.hasMore()).append(" ").append(job.similar()).append('\n');
+            if (job.adoptedMs >= 0) b.append("TYPED AHEAD search started while typing, Enter came ").append(job.adoptedMs).append(" ms later\n");
+            if (job.firstShownMs >= 0) b.append("SHOWN first results ").append(job.firstShownMs).append(" ms after the search started")
+                    .append(job.adoptedMs >= 0 ? ", " + Math.max(0, job.firstShownMs - job.adoptedMs) + " ms after Enter" : "")
+                    .append(job.adoptedMs < 0 && job.askedMs > 500 ? ", " + Math.max(0, job.firstShownMs - job.askedMs) + " ms after this tab first asked (the search began on another tab)" : "").append('\n');
             for (String p : meta.prefetched()) b.append("PREFETCH ").append(p).append('\n');
             if (job.startBytes >= 0 && appBytes() >= 0) b.append("DATA ").append((appBytes() - job.startBytes) / 1024).append(" KB since this search started").append(Job.saver ? ", mobile data saver on" : "").append('\n');
             for (Result r : ranked) {
@@ -376,13 +388,87 @@ final class Local {
         return respond("application/json", json(job, indie, q), 200, "OK");
     }
 
-    private void early(Uri uri) {
+    private static final long READY_WAIT_MS = 400;
+
+    private Job early(Uri uri) {
         String q = uri.getQueryParameter("q");
-        if (q == null || q.trim().isEmpty() || "1".equals(uri.getQueryParameter("fresh"))) return;
-        jobFor(q, tabOf(uri.getQueryParameter("tab")), false, false);
+        if (q == null || q.trim().isEmpty() || "1".equals(uri.getQueryParameter("fresh"))) return null;
+        Job.Tab tab = tabOf(uri.getQueryParameter("tab"));
+        Job job = jobFor(q, tab, false, false);
+        if (tab == Job.Tab.WEB) warmImages(q, job);
+        return job;
+    }
+
+    private WebResourceResponse results(Job job) throws IOException, InterruptedException {
+        byte[] html;
+        try (InputStream in = ctx.getAssets().open("results.html")) {
+            html = read(in);
+        }
+        if (job == null) return respond("text/html", html, 200, "OK");
+        if (job.adoptedMs >= 0) {
+            long until = System.currentTimeMillis() + READY_WAIT_MS;
+            while (!job.settled() && System.currentTimeMillis() < until) job.await(job.version(), until - System.currentTimeMillis());
+        }
+        if (!job.settled()) return respond("text/html", html, 200, "OK");
+        String data = new String(json(job, prefs.indie(), job.query.text), StandardCharsets.UTF_8)
+                .replace("</", "<\\/").replace("\u2028", "\\u2028").replace("\u2029", "\\u2029");
+        String page = new String(html, StandardCharsets.UTF_8);
+        int at = page.indexOf("</head>");
+        if (at < 0) return respond("text/html", html, 200, "OK");
+        page = page.substring(0, at) + "<script>window.__mjInitial=" + data + ";</script>\n" + page.substring(at);
+        return respond("text/html", page.getBytes(StandardCharsets.UTF_8), 200, "OK");
+    }
+
+    private static final long IMAGES_WARM_DELAY_MS = 5000;
+
+    private void warmImages(String q, Job web) {
+        Thread t = new Thread(() -> {
+            try {
+                long until = System.currentTimeMillis() + 6000;
+                while (!web.settled() && System.currentTimeMillis() < until) web.await(web.version(), 500);
+                Thread.sleep(IMAGES_WARM_DELAY_MS);
+                if (web.stopped()) return;
+                synchronized (this) {
+                    if (jobs.get(Job.Tab.WEB + "\n" + q.trim()) != web) return;
+                }
+                jobFor(q, Job.Tab.IMAGES, false, false);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+        }, "warm-images");
+        t.setDaemon(true);
+        t.start();
+    }
+
+    private Job typed;
+
+    private Job newJob(String q, Job.Tab tab) {
+        Job.saver = metered();
+        Job job = new Job(meta, http, q, tab);
+        job.startBytes = appBytes();
+        int top = Job.saver ? 5 : 10;
+        job.onHits = hits -> {
+            for (com.mojinga.search.Hit h : hits) if (h.position < top && h.url != null) loadIcon(com.mojinga.search.Sites.host(h.url));
+        };
+        return job;
+    }
+
+    void prefetchJob(String text, Job.Tab tab) {
+        if (text == null) return;
+        String t = text.trim();
+        if (t.length() < 3 || t.length() > 200) return;
+        String target = Omnibox.resolve(t);
+        if (target == null || !owns(Uri.parse(target)) || !"/search".equals(Uri.parse(target).getPath())) return;
+        String q = Uri.parse(target).getQueryParameter("q");
+        if (q == null || q.trim().isEmpty()) return;
+        jobFor(q, tab, false, false, true);
     }
 
     private Job jobFor(String q, Job.Tab tab, boolean light, boolean fresh) {
+        return jobFor(q, tab, light, fresh, false);
+    }
+
+    private Job jobFor(String q, Job.Tab tab, boolean light, boolean fresh, boolean typing) {
         Job job;
         synchronized (this) {
             if (light) {
@@ -391,11 +477,25 @@ final class Local {
             }
             String key = tab + "\n" + q.trim() + (light ? "\nlight" : "");
             job = fresh ? null : jobs.get(key);
+            if (job != null && job.stoppedEarly()) job = null;
+            if (typing) {
+                if (typed != null && typed != job && !typed.query.text.trim().equals(q.trim())) {
+                    typed.stop();
+                    if (typed.stoppedEarly()) jobs.values().remove(typed);
+                }
+            } else {
+                boolean adopted = job != null && job == typed;
+                if (adopted) {
+                    typed = null;
+                    job.adoptedMs = System.currentTimeMillis() - job.born;
+                }
+                if (!light && (job == null || job.stopped() || adopted)) stopOthers(q.trim());
+            }
+            if (job != null) job.resume();
             if (job == null) {
-                Job.saver = metered();
-                job = new Job(meta, http, q, tab);
-                job.startBytes = appBytes();
+                job = newJob(q, tab);
                 jobs.put(key, job);
+                if (typing) typed = job;
                 if ((tab == Job.Tab.IMAGES || tab == Job.Tab.VIDEOS) && !light) {
                     String webKey = Job.Tab.WEB + "\n" + q.trim();
                     Job web = jobs.get(webKey);
@@ -406,7 +506,7 @@ final class Local {
                             synchronized (Local.this) {
                                 Job w = jobs.get(webKey);
                                 if (w == null) {
-                                    w = new Job(meta, http, q, Job.Tab.WEB);
+                                    w = newJob(q, Job.Tab.WEB);
                                     jobs.put(webKey, w);
                                 }
                                 return w;
@@ -417,6 +517,16 @@ final class Local {
             }
         }
         return job;
+    }
+
+    private void stopOthers(String q) {
+        java.util.Iterator<Job> it = jobs.values().iterator();
+        while (it.hasNext()) {
+            Job j = it.next();
+            if (j.query.text.trim().equals(q)) continue;
+            j.stop();
+            if (j.stoppedEarly()) it.remove();
+        }
     }
 
     private Job webSource(Job job, String q) {
@@ -432,6 +542,7 @@ final class Local {
         boolean done = job.done();
         List<Meta.Status> statuses = job.statuses();
         List<Result> results = job.settled() ? job.ranked(indie, prefs::siteFactor) : new java.util.ArrayList<>();
+        if (job.askedMs < 0) job.askedMs = System.currentTimeMillis() - job.born;
         if (!results.isEmpty() && job.firstShownMs < 0) job.firstShownMs = System.currentTimeMillis() - job.born;
         JsonStringWriter w = JsonWriter.string().object()
                 .value("q", q)
@@ -482,6 +593,7 @@ final class Local {
                     .value("score", Math.round(r.score * 10000) / 10000.0);
             if (r.date != null) w.value("date", r.date);
             if (r.thumb != null) w.value("thumb", r.thumb);
+            if (r.ratio > 0) w.value("ratio", Math.round(r.ratio * 1000) / 1000.0);
             if (r.media != null) w.value("media", r.media);
             if (r.duration != null) w.value("duration", r.duration);
             if (r.go != null) w.value("go", r.go);
@@ -526,6 +638,11 @@ final class Local {
     private final java.util.concurrent.ConcurrentHashMap<String, java.util.concurrent.Future<byte[]>> iconLoads =
             new java.util.concurrent.ConcurrentHashMap<>();
 
+    void warm() {
+        new Thread(meta::warm, "warm").start();
+        if (http instanceof Scout) ((Scout) http).preconnect();
+    }
+
     void prefetch(String q) {
         if (q == null) return;
         String t = q.trim();
@@ -563,13 +680,8 @@ final class Local {
         byte[] data = icons.get(host);
         if (data == null) data = fromDisk(host);
         if (data == null) {
-            java.util.concurrent.Future<byte[]> f = iconLoads.computeIfAbsent(host, h -> ICON_POOL.submit(() -> {
-                byte[] d = favicon(h);
-                if (d.length == 0 && !h.startsWith("www.")) d = direct("www." + h);
-                icons.put(h, d);
-                toDisk(h, d);
-                return d;
-            }));
+            java.util.concurrent.Future<byte[]> f = loadIcon(host);
+            if (f instanceof java.util.concurrent.FutureTask) ((java.util.concurrent.FutureTask<?>) f).run();
             try {
                 data = f.get(20, java.util.concurrent.TimeUnit.SECONDS);
             } catch (Exception e) {
@@ -582,11 +694,66 @@ final class Local {
         return respond(sniff(data), data, 200, "OK");
     }
 
+    private java.util.concurrent.Future<byte[]> loadIcon(String host) {
+        if (host == null || !host.matches("[a-z0-9.-]{1,253}")) return null;
+        return iconLoads.computeIfAbsent(host, h -> {
+            java.util.concurrent.FutureTask<byte[]> t = new java.util.concurrent.FutureTask<>(() -> {
+            byte[] d = icons.get(h);
+            if (d == null) d = fromDisk(h);
+            if (d != null) return d;
+            d = favicon(h);
+            if (d.length == 0 && !h.startsWith("www.")) d = direct("www." + h);
+            d = shrink(d);
+            icons.put(h, d);
+            toDisk(h, d);
+            return d;
+            });
+            ICON_POOL.execute(t);
+            return t;
+        });
+    }
+
+    private static final int ICON_PX = 64;
+
+    private static byte[] shrink(byte[] d) {
+        if (d.length < 4096 || sniff(d).equals("image/svg+xml")) return d;
+        try {
+            android.graphics.BitmapFactory.Options o = new android.graphics.BitmapFactory.Options();
+            o.inJustDecodeBounds = true;
+            android.graphics.BitmapFactory.decodeByteArray(d, 0, d.length, o);
+            if (o.outWidth <= ICON_PX && o.outHeight <= ICON_PX) return d;
+            o.inJustDecodeBounds = false;
+            o.inSampleSize = 1;
+            while (o.outWidth / (o.inSampleSize * 2) >= ICON_PX && o.outHeight / (o.inSampleSize * 2) >= ICON_PX) o.inSampleSize *= 2;
+            android.graphics.Bitmap b = android.graphics.BitmapFactory.decodeByteArray(d, 0, d.length, o);
+            if (b == null) return d;
+            int w = b.getWidth(), h = b.getHeight();
+            float k = Math.min(1f, (float) ICON_PX / Math.max(w, h));
+            android.graphics.Bitmap s = k < 1f ? android.graphics.Bitmap.createScaledBitmap(b, Math.max(1, Math.round(w * k)), Math.max(1, Math.round(h * k)), true) : b;
+            java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream();
+            s.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, out);
+            byte[] small = out.toByteArray();
+            return small.length > 0 && small.length < d.length ? small : d;
+        } catch (RuntimeException | OutOfMemoryError e) {
+            return d;
+        }
+    }
+
+    private static final java.util.concurrent.ExecutorService ICON_FETCH = java.util.concurrent.Executors.newCachedThreadPool();
+
     private byte[] favicon(String host) {
         String bare = host.startsWith("www.") ? host.substring(4) : host;
+        java.util.concurrent.Future<byte[]> own = ICON_FETCH.submit(() -> fetchImage("https://" + host + "/favicon.ico"));
         byte[] d = fetchImage("https://icons.duckduckgo.com/ip3/" + bare + ".ico");
+        if (d != null) {
+            own.cancel(true);
+            return d;
+        }
+        d = waitFor(own, 3000);
         if (d != null) return d;
-        return direct(host);
+        String declared = declaredIcon(host);
+        if (declared != null) d = fetchImage(declared);
+        return d == null ? new byte[0] : d;
     }
 
     private byte[] direct(String host) {

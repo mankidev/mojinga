@@ -42,6 +42,8 @@ final class SiteMedia {
             }
             web = rest;
         }
+        web = new ArrayList<>(web);
+        web.removeIf(r -> r.go != null);
         int n = Math.min(videos ? VIDEO_PAGES : PAGES, web.size());
         @SuppressWarnings("unchecked")
         List<Hit>[] found = new List[n];
@@ -50,6 +52,7 @@ final class SiteMedia {
             Result r = web.get(i);
             int at = i;
             Thread t = new Thread(() -> found[at] = page(http, r, videos, terms));
+            t.setPriority(Thread.MIN_PRIORITY);
             t.setDaemon(true);
             t.start();
             threads.add(t);
