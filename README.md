@@ -39,14 +39,26 @@ a0:06:76:8b:a8:bb:82:fa:75:31:d7:67:97:ff:d1:47:e4:f4:1d:4c:df:f7:55:36:23:c1:82
 
 ### Privacy and safety
 
-- Ads and trackers blocked with EasyList and EasyPrivacy, along with chat bubbles, survey popups and social media scripts loaded from other sites
+- Ads and trackers blocked with EasyList, EasyPrivacy and the uBlock Origin lists: requests, ad slots hidden on the page, ad scripts stopped before they run, and pop-ups or redirects the tapped link did not ask for
 - Cookie banners answered with "reject all" through DuckDuckGo's autoconsent
+- Tracking parameters such as `utm_source`, `fbclid` and `gclid` removed from links before the page opens, and the Global Privacy Control signal sent to sites
 - Malware and phishing lists downloaded once a day, with a warning page before a listed site opens
 - Downloads and jumps to another site only start after you tap something
 - A download dialog with the file name, size and source, and a warning for apps and programs
 - Camera, microphone, location, notification and file upload requests refused
 - The shield next to the address shows what the current site asked for
 - Forget everything and close, in the menu, clears tabs, cookies, history and cache
+
+### Tracker test
+
+| | Mojinga | Firefox + uBlock Origin + Privacy Badger |
+|---|---|---|
+| Score | 90 | 86 |
+| Third-party cookies | blocked | kept |
+| Link parameters removed | `utm_source`, `utm_medium`, `utm_campaign`, `fbclid`, `gclid`, `msclkid` | `fbclid`, `gclid`, `msclkid` |
+| Left after closing | nothing | cookie, IndexedDB |
+| X-Requested-With | app name sent | not sent |
+| WebRTC local IP | visible | hidden |
 
 ### Browsing
 

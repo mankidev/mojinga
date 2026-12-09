@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.1.3
+
+- Ads and trackers are also blocked with the uBlock Origin lists. Ad slots are hidden on the page and ad scripts are stopped before they run.
+- Pop-ups and jumps to another site that the tapped link did not ask for are stopped.
+- Tracking parameters such as utm_source, fbclid and gclid are removed from links before the page opens.
+- Sites receive the Global Privacy Control signal.
+- Sites on the malware and phishing lists are left out of the search results.
+- Long press the shield to copy a log of the current site for bug reports.
+- The app no longer writes debug files to the Download folder.
+
 ## 0.1.2
 
 - Small websites from the quietweb index show up in the results.
