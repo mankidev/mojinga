@@ -9,3 +9,4 @@ tools/android33.jar
 tools/r8.jar
 data/
 test/
+tools/__pycache__/

@@ -20,6 +20,7 @@
     <string name="site_safe">Соединение защищено</string>
     <string name="site_unsafe">Соединение не защищено</string>
     <string name="site_blocked">Заблокировано рекламы и трекеров на странице: %1$d</string>
+    <string name="site_speed">Показано за %1$s с, загружено за %2$s с, запросов: %3$d</string>
     <string name="site_info">О сайте</string>
     <string name="find_in_page">Найти на странице</string>
     <string name="find_prev">Предыдущее совпадение</string>

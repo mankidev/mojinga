@@ -8,6 +8,7 @@ import android.webkit.WebResourceResponse;
 import com.grack.nanojson.JsonStringWriter;
 import com.grack.nanojson.JsonWriter;
 import com.mojinga.engine.Engine;
+import com.mojinga.search.Dig;
 import com.mojinga.search.Hit;
 import com.mojinga.search.Http;
 import com.mojinga.search.Job;
@@ -86,6 +87,20 @@ final class Local {
         iconLoads.clear();
     }
 
+    List<String> picked(String page, String target) {
+        if (page == null || target == null) return new java.util.ArrayList<>();
+        Uri p = Uri.parse(page);
+        if (!owns(p) || !"/search".equals(p.getPath())) return new java.util.ArrayList<>();
+        String q = p.getQueryParameter("q");
+        if (q == null) return new java.util.ArrayList<>();
+        Job.Tab tab = tabOf(p.getQueryParameter("tab"));
+        Job job;
+        synchronized (this) {
+            job = jobs.get(tab + "\n" + q.trim());
+        }
+        return job == null ? new java.util.ArrayList<>() : job.tasteKeys(target);
+    }
+
     WebResourceResponse handle(Uri uri) {
         String path = uri.getPath() == null ? "/" : uri.getPath();
         try {
@@ -116,6 +131,8 @@ final class Local {
                     return icon(uri.getQueryParameter("h"));
                 case "/api/bench":
                     return bench(uri);
+                case "/api/subniche":
+                    return subniche(uri);
                 case "/api/thumb":
                     return thumb(uri.getQueryParameter("u"));
                 default:
@@ -166,6 +183,35 @@ final class Local {
             for (Job j : jobs.values()) j.unfreeze();
         }
         return respond("application/json", "{}".getBytes(StandardCharsets.UTF_8), 200, "OK");
+    }
+
+    private WebResourceResponse subniche(Uri uri) {
+        String q = uri.getQueryParameter("q");
+        String page = uri.getQueryParameter("u");
+        List<String> tags = new java.util.ArrayList<>();
+        if (q != null && page != null && android.webkit.URLUtil.isNetworkUrl(page) && com.mojinga.search.Ranker.adultWords(q)) {
+            List<String> common = new java.util.ArrayList<>();
+            synchronized (this) {
+                for (Job.Tab t : new Job.Tab[] {Job.Tab.WEB, Job.Tab.IMAGES, Job.Tab.VIDEOS}) {
+                    Job j = jobs.get(t + "\n" + q.trim());
+                    List<String> n = j == null ? null : j.niches();
+                    if (n != null) common.addAll(n);
+                }
+            }
+            try {
+                byte[] body = http.prefix(page, 700_000);
+                org.jsoup.nodes.Document doc = org.jsoup.Jsoup.parse(new String(body, StandardCharsets.UTF_8), page);
+                tags = com.mojinga.search.SubNiche.tags(doc, page, q, common);
+            } catch (java.io.IOException | RuntimeException e) {
+                tags = new java.util.ArrayList<>();
+            }
+        }
+        JsonStringWriter w = JsonWriter.string().object().array("tags");
+        for (String t : tags) w.value(t);
+        w.end().array("queries");
+        for (String t : tags) w.value(com.mojinga.search.SubNiche.query(q, t));
+        String out = w.end().end().done();
+        return respond("application/json", out.getBytes(StandardCharsets.UTF_8), 200, "OK");
     }
 
     private volatile String lastSimilar;
@@ -256,10 +302,6 @@ final class Local {
             long[] v = e.getValue();
             b.append(String.format(Locale.ROOT, "%-11s %6d  %7d  %d/%d\n", e.getKey(), v[0] / Math.max(1, v[1]), v[3], v[2], v[1]));
         }
-        if (http instanceof Scout) {
-            b.append(((Scout) http).save("mj-" + new java.text.SimpleDateFormat("HHmmss", Locale.ROOT).format(new java.util.Date())
-                    + "-bench.txt", b.toString()));
-        }
         benchOut = b.toString();
     }
 
@@ -316,6 +358,11 @@ final class Local {
                 b.append("OUTLINKS ").append(outlinks == null ? "still loading" : "").append('\n');
                 if (outlinks != null) for (String line : outlinks) b.append("  ").append(line).append('\n');
             }
+            Dig dig = job.dig();
+            if (dig != null) {
+                b.append("DIG ").append(dig.done() ? "" : "still loading").append('\n');
+                for (String line : dig.log()) b.append("  ").append(line).append('\n');
+            }
             if (job.relatedQuery() != null) b.append("RELATED last=").append(job.relatedQuery()).append('\n');
             b.append("SIMILAR more=").append(job.hasMore()).append(" ").append(job.similar()).append('\n');
             if (job.adoptedMs >= 0) b.append("TYPED AHEAD search started while typing, Enter came ").append(job.adoptedMs).append(" ms later\n");
@@ -349,11 +396,6 @@ final class Local {
         }
         if (http instanceof Scout) {
             b.append("\n").append(((Scout) http).describe());
-            if ("1".equals(uri.getQueryParameter("dump"))) {
-                String stamp = new java.text.SimpleDateFormat("HHmmss", Locale.ROOT).format(new java.util.Date());
-                b.append(((Scout) http).dump());
-                b.append(((Scout) http).save("mj-" + stamp + "-debug-" + tab.name().toLowerCase(Locale.ROOT) + ".txt", b.toString()));
-            }
         }
         return respond("text/plain; charset=utf-8", b.toString().getBytes(StandardCharsets.UTF_8), 200, "OK");
     }
@@ -603,6 +645,7 @@ final class Local {
         }
         w.end();
         Job source = webSource(job, q);
+        if (com.mojinga.search.Taste.active != null && !results.isEmpty() && job.tab != Job.Tab.SIMILAR) job.startDig(results);
         if (done) {
             w.array("similar");
             if (source != null) for (String s : source.similar()) w.value(s);

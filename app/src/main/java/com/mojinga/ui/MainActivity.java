@@ -83,6 +83,12 @@ public final class MainActivity extends Activity {
     }
     private final java.util.Map<WebView, String> certBad = new java.util.concurrent.ConcurrentHashMap<>();
     private final java.util.Map<WebView, java.util.concurrent.atomic.AtomicInteger> blockedOn = new java.util.concurrent.ConcurrentHashMap<>();
+    private final java.util.Map<WebView, java.util.concurrent.atomic.AtomicInteger> requestsOn = new java.util.concurrent.ConcurrentHashMap<>();
+    private final java.util.Map<WebView, long[]> timing = new java.util.concurrent.ConcurrentHashMap<>();
+    private final java.util.Map<WebView, Shield> shields = new java.util.concurrent.ConcurrentHashMap<>();
+    private final java.util.Set<WebView> lateShield = java.util.Collections.newSetFromMap(new java.util.concurrent.ConcurrentHashMap<>());
+    private final java.util.Map<WebView, java.util.ArrayDeque<String>> siteLog = new java.util.concurrent.ConcurrentHashMap<>();
+    private final String passKey = Long.toHexString(new java.security.SecureRandom().nextLong() & Long.MAX_VALUE);
     private Guard guard;
     private final java.util.Set<String> guardPass = java.util.concurrent.ConcurrentHashMap.newKeySet();
     private final java.util.Map<WebView, java.util.Set<String>> refused = new java.util.concurrent.ConcurrentHashMap<>();
@@ -131,6 +137,10 @@ public final class MainActivity extends Activity {
     private Local local;
     private Scout scout;
     private Prefs prefs;
+    private TasteStore tasteStore;
+    private com.mojinga.search.Taste taste;
+    private java.util.List<String> pickKeys;
+    private long pickAt;
     private boolean loading;
     private Blocker blocker;
     private ImageView puller;
@@ -153,13 +163,18 @@ public final class MainActivity extends Activity {
     protected void onCreate(Bundle state) {
         super.onCreate(state);
         prefs = new Prefs(this);
+        tasteStore = new TasteStore(this);
+        new Thread(() -> {
+            taste = tasteStore.load();
+            applyTaste();
+        }, "taste").start();
         meta = new Meta(Engine.all());
         Engine.safeOff = !prefs.safeOn();
         applySafeCookies();
         blocker = new Blocker(this);
         new Thread(() -> {
             try {
-                com.mojinga.search.Ranker.loadAdultSites(getAssets().open("adult_sites.txt"));
+                com.mojinga.search.Ranker.loadAdultSites(getAssets().open("adult_sites.bin"));
             } catch (java.io.IOException ignored) {
             }
         }, "adult-sites").start();
@@ -174,6 +189,7 @@ public final class MainActivity extends Activity {
         new Thread(() -> com.mojinga.engine.SmallWeb.refresh(getFilesDir(), metered, langs), "small-web").start();
         guard = new Guard(this);
         guard.start(local.metered());
+        com.mojinga.search.Ranker.danger = guard::bad;
         new Thread(() -> {
             try (java.io.InputStream in = getAssets().open("autoconsent.js")) {
                 java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream();
@@ -342,6 +358,12 @@ public final class MainActivity extends Activity {
             String cur = web.getUrl();
             if (cur == null || cur.startsWith("about:") || Local.owns(Uri.parse(cur))) return;
             showSiteInfo();
+        });
+        badge.setOnLongClickListener(v -> {
+            String cur = web.getUrl();
+            if (cur == null || cur.startsWith("about:") || Local.owns(Uri.parse(cur))) return false;
+            saveSiteLog();
+            return true;
         });
 
         column.addView(bar, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
@@ -591,12 +613,13 @@ public final class MainActivity extends Activity {
         setupPull(w);
         tabs.add(w);
         show(w);
-        if (url != null) w.loadUrl(url);
+        if (url != null) open(w, url);
         return w;
     }
 
     private void show(WebView w) {
         if (web == w) return;
+        if (pickKeys != null && isResults(w.getUrl())) settlePick();
         closeFind();
         WebView old = web;
         boolean typing = address.hasFocus();
@@ -652,10 +675,45 @@ public final class MainActivity extends Activity {
         return Local.owns(u) && "/search".equals(u.getPath());
     }
 
+    private void applyTaste() {
+        com.mojinga.search.Taste t = taste;
+        com.mojinga.search.Taste.active = t != null && !prefs.safeOn() ? t : null;
+    }
+
+    private void notePick(String page, String target) {
+        if (com.mojinga.search.Taste.active == null) return;
+        settlePick();
+        long at = System.currentTimeMillis();
+        new Thread(() -> {
+            com.mojinga.search.Taste t = com.mojinga.search.Taste.active;
+            java.util.List<String> keys = local.picked(page, target);
+            if (t == null || keys.isEmpty()) return;
+            t.credit(keys, com.mojinga.search.Taste.OPEN, at);
+            t.saw(Uri.parse(target).getHost(), at);
+            runOnUiThread(() -> {
+                pickKeys = keys;
+                pickAt = at;
+            });
+            tasteStore.save(t);
+        }, "taste-pick").start();
+    }
+
+    private void settlePick() {
+        java.util.List<String> keys = pickKeys;
+        com.mojinga.search.Taste t = com.mojinga.search.Taste.active;
+        pickKeys = null;
+        if (keys == null || t == null) return;
+        long now = System.currentTimeMillis();
+        long stayed = now - pickAt;
+        if (stayed >= com.mojinga.search.Taste.STAY_MS) t.credit(keys, com.mojinga.search.Taste.STAY, now);
+        new Thread(() -> tasteStore.save(t), "taste-save").start();
+    }
+
     private void openOver(WebView parent, String url) {
+        notePick(parent.getUrl(), url);
         int at = tabs.indexOf(parent);
         if (at < 0) {
-            parent.loadUrl(url);
+            open(parent, url);
             return;
         }
         WebView c = new WebView(this);
@@ -666,7 +724,7 @@ public final class MainActivity extends Activity {
         under.put(c, parent);
         heading.put(c, url);
         show(c);
-        c.loadUrl(url);
+        open(c, url);
     }
 
     private boolean canGoUp() {
@@ -742,7 +800,7 @@ public final class MainActivity extends Activity {
             heading.put(next, url);
         }
         show(next);
-        if (fresh) next.loadUrl(url);
+        if (fresh) open(next, url);
         return true;
     }
 
@@ -826,6 +884,11 @@ public final class MainActivity extends Activity {
         hosts.remove(w);
         certBad.remove(w);
         blockedOn.remove(w);
+        requestsOn.remove(w);
+        timing.remove(w);
+        shields.remove(w);
+        lateShield.remove(w);
+        siteLog.remove(w);
     }
 
     private void closeTab(WebView w) {
@@ -850,6 +913,11 @@ public final class MainActivity extends Activity {
         hosts.remove(w);
         certBad.remove(w);
         blockedOn.remove(w);
+        requestsOn.remove(w);
+        timing.remove(w);
+        shields.remove(w);
+        lateShield.remove(w);
+        siteLog.remove(w);
         if (w == web) {
             if (tabs.isEmpty()) {
                 newTab(Local.BASE);
@@ -1031,7 +1099,7 @@ public final class MainActivity extends Activity {
         s.setAllowFileAccess(false);
         s.setAllowContentAccess(false);
         s.setGeolocationEnabled(false);
-        s.setSupportMultipleWindows(false);
+        s.setSupportMultipleWindows(true);
         s.setJavaScriptCanOpenWindowsAutomatically(false);
         s.setMediaPlaybackRequiresUserGesture(true);
         s.setMixedContentMode(WebSettings.MIXED_CONTENT_NEVER_ALLOW);
@@ -1039,20 +1107,52 @@ public final class MainActivity extends Activity {
         s.setBuiltInZoomControls(true);
         s.setDisplayZoomControls(false);
         s.setUserAgentString(mobileUa());
+        Privacy.harden(s);
         if (Build.VERSION.SDK_INT >= 26) s.setSafeBrowsingEnabled(false);
         CookieManager.getInstance().setAcceptThirdPartyCookies(w, false);
+        Shield shield = new Shield(blocker, prefs);
+        shields.put(w, shield);
+        w.addJavascriptInterface(shield, blocker.name());
+        boolean early = false;
+        if (!blocker.script().isEmpty()) {
+            try {
+                if (androidx.webkit.WebViewFeature.isFeatureSupported(androidx.webkit.WebViewFeature.DOCUMENT_START_SCRIPT)) {
+                    androidx.webkit.WebViewCompat.addDocumentStartJavaScript(w, blocker.script(), java.util.Collections.singleton("*"));
+                    early = true;
+                }
+            } catch (RuntimeException e) {
+                early = false;
+            }
+            if (!early) lateShield.add(w);
+        }
 
         w.setWebViewClient(new WebViewClient() {
             @Override
             public WebResourceResponse shouldInterceptRequest(WebView view, WebResourceRequest req) {
                 Uri u = req.getUrl();
-                if (Local.owns(u)) return local.handle(u);
+                if (Local.owns(u)) {
+                    if (!"GET".equalsIgnoreCase(req.getMethod()) || !req.isForMainFrame() && !fromLocal(view)) {
+                        return new WebResourceResponse("text/plain", "utf-8", 403, "Forbidden", null, new ByteArrayInputStream(new byte[0]));
+                    }
+                    return local.handle(u);
+                }
                 if (req.isForMainFrame() && guard != null && guard.bad(u.getHost()) && !guardPass.contains(normalHost(u.getHost()))) {
                     return guardPage(u);
                 }
-                if (!req.isForMainFrame() && blocker.blocks(u.getHost(), hosts.get(view), prefs.adsOn(), prefs.trackersOn())) {
-                    blockedOn.computeIfAbsent(view, k -> new java.util.concurrent.atomic.AtomicInteger()).incrementAndGet();
-                    return new WebResourceResponse("text/plain", "utf-8", new ByteArrayInputStream(new byte[0]));
+                if (req.isForMainFrame() && prefs.adsOn() && !guardPass.contains(normalHost(u.getHost())) && blocker.document(u.toString(), u.getHost())) {
+                    return guardPage(u);
+                }
+                if (!req.isForMainFrame()) {
+                    requestsOn.computeIfAbsent(view, k -> new java.util.concurrent.atomic.AtomicInteger()).incrementAndGet();
+                    int type = Blocker.type(req);
+                    boolean stop = blocker.request(req, type, hosts.get(view), prefs.adsOn(), prefs.trackersOn());
+                    note(view, (stop ? "B " : "  ") + type + " " + u);
+                    if (stop) {
+                        countBlocked(view);
+                        return new WebResourceResponse("text/plain", "utf-8", new ByteArrayInputStream(new byte[0]));
+                    }
+                } else {
+                    note(view, "NAV " + u);
                 }
                 return null;
             }
@@ -1062,16 +1162,19 @@ public final class MainActivity extends Activity {
                 Uri u = req.getUrl();
                 if (Local.owns(u) && "/guard-pass".equals(u.getPath())) {
                     String target = u.getQueryParameter("u");
-                    if (target != null && URLUtil.isNetworkUrl(target)) {
+                    String from = hosts.get(view);
+                    if (target != null && URLUtil.isNetworkUrl(target) && passKey.equals(u.getQueryParameter("k"))
+                            && from != null && from.equals(Uri.parse(target).getHost())) {
                         guardPass.add(normalHost(Uri.parse(target).getHost()));
                         view.loadUrl(target);
                     }
                     return true;
                 }
                 if (Local.owns(u) && "/verify".equals(u.getPath())) {
-                    startVerify(view.getUrl(), u.getQueryParameter("e"), u.getQueryParameter("u"));
+                    if (fromLocal(view)) startVerify(view.getUrl(), u.getQueryParameter("e"), u.getQueryParameter("u"));
                     return true;
                 }
+                if (Local.owns(u) && !fromLocal(view)) return true;
                 String scheme = u.getScheme() == null ? "" : u.getScheme();
                 if (!scheme.equals("http") && !scheme.equals("https")) {
                     external(u.toString());
@@ -1091,6 +1194,16 @@ public final class MainActivity extends Activity {
                         return true;
                     }
                 }
+                if (req.isForMainFrame() && req.hasGesture() && !req.isRedirect() && prefs.adsOn() && !Local.owns(u) && hijacked(view, u)) {
+                    note(view, "HIJACK stopped " + u);
+                    stoppedJump.put(view, u.toString());
+                    countBlocked(view);
+                    if (view == web) {
+                        android.widget.Toast.makeText(MainActivity.this, getString(R.string.perm_redirect, normalHost(u.getHost())),
+                                android.widget.Toast.LENGTH_SHORT).show();
+                    }
+                    return true;
+                }
                 if (req.isForMainFrame() && view == web && isResults(u.toString()) && isResults(view.getUrl()) && switchTab(view, u.toString())) {
                     return true;
                 }
@@ -1099,7 +1212,12 @@ public final class MainActivity extends Activity {
                     return true;
                 }
                 if (req.isForMainFrame() && !Local.owns(u) && applyJs(u.getHost())) {
-                    view.loadUrl(u.toString());
+                    open(view, u.toString());
+                    return true;
+                }
+                if (req.isForMainFrame() && !Local.owns(u) && !Privacy.clean(u.toString()).equals(u.toString())) {
+                    note(view, "CLEAN " + u);
+                    open(view, u.toString());
                     return true;
                 }
                 return false;
@@ -1112,6 +1230,10 @@ public final class MainActivity extends Activity {
                 if (h != null) hosts.put(view, h);
                 else hosts.remove(view);
                 blockedOn.put(view, new java.util.concurrent.atomic.AtomicInteger());
+                siteLog.put(view, new java.util.ArrayDeque<>());
+                note(view, "START " + url);
+                requestsOn.put(view, new java.util.concurrent.atomic.AtomicInteger());
+                timing.put(view, new long[] {android.os.SystemClock.uptimeMillis(), 0, 0});
                 settled.remove(view);
                 refused.remove(view);
                 stoppedJump.remove(view);
@@ -1134,6 +1256,9 @@ public final class MainActivity extends Activity {
             @Override
             public void onPageCommitVisible(WebView view, String url) {
                 painted.add(view);
+                long[] t = timing.get(view);
+                if (t != null && t[1] == 0) t[1] = android.os.SystemClock.uptimeMillis();
+                if (lateShield.contains(view) && url != null && !Local.owns(Uri.parse(url))) view.evaluateJavascript(blocker.script(), null);
                 sendConsent(view, url);
                 if (view == revealFor && reveal != null) {
                     if (waitContent.remove(view)) awaitContent(view, 0);
@@ -1145,6 +1270,8 @@ public final class MainActivity extends Activity {
             @Override
             public void onPageFinished(WebView view, String url) {
                 settled.add(view);
+                long[] t = timing.get(view);
+                if (t != null && t[2] == 0) t[2] = android.os.SystemClock.uptimeMillis();
                 sendConsent(view, url);
                 view.postDelayed(() -> view.evaluateJavascript(CONSENT_RESULT, v -> {
                     if (v != null && v.length() > 2 && !"null".equals(v)) consentDone.put(view, v.substring(1, v.length() - 1));
@@ -1172,10 +1299,16 @@ public final class MainActivity extends Activity {
             @Override
             public void doUpdateVisitedHistory(WebView view, String url, boolean isReload) {
                 if (view == web) showAddress(url);
+                if (view == web && pickKeys != null && isResults(url)) settlePick();
             }
         });
 
         w.setWebChromeClient(new WebChromeClient() {
+            @Override
+            public boolean onCreateWindow(WebView view, boolean isDialog, boolean isUserGesture, android.os.Message resultMsg) {
+                return openWindow(view, isUserGesture, resultMsg);
+            }
+
             @Override
             public void onPermissionRequest(android.webkit.PermissionRequest request) {
                 for (String r : request.getResources()) {
@@ -1254,11 +1387,19 @@ public final class MainActivity extends Activity {
         return host.startsWith("www.") ? host.substring(4) : host;
     }
 
+    private static void open(WebView w, String url) {
+        if (url == null || Local.owns(Uri.parse(url))) {
+            w.loadUrl(url);
+            return;
+        }
+        w.loadUrl(Privacy.clean(url), Privacy.HEADERS);
+    }
+
     private void go(String url) {
         Uri u = Uri.parse(url);
         if (!Local.owns(u)) applyJs(u.getHost());
         else web.getSettings().setJavaScriptEnabled(true);
-        web.loadUrl(url);
+        open(web, url);
         web.requestFocus();
         hideKeyboard();
     }
@@ -1494,6 +1635,137 @@ public final class MainActivity extends Activity {
         return bad == null || !bad.equals(Uri.parse(url).getHost());
     }
 
+    private void note(WebView view, String line) {
+        java.util.ArrayDeque<String> log = siteLog.computeIfAbsent(view, k -> new java.util.ArrayDeque<>());
+        synchronized (log) {
+            if (log.size() >= 400) log.pollFirst();
+            log.addLast(line.length() > 300 ? line.substring(0, 300) : line);
+        }
+    }
+
+    private void saveSiteLog() {
+        WebView w = web;
+        String url = w.getUrl();
+        String page = hosts.get(w);
+        StringBuilder b = new StringBuilder();
+        b.append("SITE ").append(url).append('\n');
+        b.append(blocker.status()).append('\n');
+        android.content.pm.PackageInfo wv = androidx.webkit.WebViewCompat.getCurrentWebViewPackage(this);
+        b.append("PRIVACY ").append(Privacy.state).append(" webview=").append(wv == null ? "?" : wv.packageName + " " + wv.versionName).append('\n');
+        b.append("ads=").append(prefs.adsOn()).append(" trackers=").append(prefs.trackersOn())
+                .append(" docstart=").append(!lateShield.contains(w)).append(" js=").append(w.getSettings().getJavaScriptEnabled())
+                .append(" pageAllowed=").append(blocker.allowedPage(page)).append('\n');
+        Shield sh = shields.get(w);
+        if (sh != null) b.append("shield inits=").append(sh.inits.get()).append(" gens=").append(sh.gens.get()).append(" last=").append(sh.lastInit).append('\n');
+        long[] t = timing.get(w);
+        if (t != null) b.append("timing visible=").append(t[1] > 0 ? t[1] - t[0] : -1).append(" ms finished=").append(t[2] > 0 ? t[2] - t[0] : -1).append(" ms\n");
+        java.util.concurrent.atomic.AtomicInteger n = blockedOn.get(w), r = requestsOn.get(w);
+        b.append("requests=").append(r == null ? 0 : r.get()).append(" blocked=").append(n == null ? 0 : n.get()).append("\n\n");
+        java.util.ArrayDeque<String> log = siteLog.get(w);
+        java.util.List<String> lines = new java.util.ArrayList<>();
+        if (log != null) synchronized (log) {
+            lines.addAll(log);
+        }
+        new Thread(() -> {
+            int explained = 0;
+            for (String line : lines) {
+                b.append(line);
+                if (line.startsWith("B ") && explained < 200) {
+                    int sp = line.indexOf(' ', 2);
+                    try {
+                        int type = Integer.parseInt(line.substring(2, sp));
+                        b.append("  <- ").append(blocker.explain(line.substring(sp + 1), page, type));
+                        explained++;
+                    } catch (RuntimeException e) {
+                        b.append("  <- ?");
+                    }
+                }
+                b.append('\n');
+            }
+            String text = b.toString();
+            runOnUiThread(() -> copyText(text));
+        }, "mojinga-sitelog").start();
+    }
+
+    private boolean fromLocal(WebView view) {
+        String from = hosts.get(view);
+        return from != null && Local.owns(Uri.parse("https://" + from + "/"));
+    }
+
+    private void countBlocked(WebView view) {
+        blockedOn.computeIfAbsent(view, k -> new java.util.concurrent.atomic.AtomicInteger()).incrementAndGet();
+    }
+
+    private static boolean sameSite(String a, String b) {
+        return a != null && b != null && Blocker.base(a).equals(Blocker.base(b));
+    }
+
+    private boolean hijacked(WebView view, Uri u) {
+        String from = hosts.get(view);
+        String to = u.getHost();
+        if (from == null || to == null || sameSite(from, to) || Local.owns(Uri.parse("https://" + from + "/"))) return false;
+        Shield sh = shields.get(view);
+        String tap = sh == null ? null : sh.recentTap();
+        if (tap != null && !tap.isEmpty()) {
+            String th = Uri.parse(tap).getHost();
+            if (th != null && !sameSite(th, to)) return true;
+        }
+        return blocker.popup(u.toString(), from);
+    }
+
+    private boolean openWindow(WebView view, boolean gesture, android.os.Message msg) {
+        String from = hosts.get(view);
+        if (!gesture) {
+            note(view, "WINDOW without tap, refused");
+            countBlocked(view);
+            return false;
+        }
+        Shield sh = shields.get(view);
+        String tap = sh == null ? null : sh.recentTap();
+        if (tap == null) {
+            WebView.HitTestResult hit = view.getHitTestResult();
+            int type = hit == null ? 0 : hit.getType();
+            if (type == WebView.HitTestResult.SRC_ANCHOR_TYPE || type == WebView.HitTestResult.SRC_IMAGE_ANCHOR_TYPE) tap = hit.getExtra();
+        }
+        boolean ours = from == null || Local.owns(Uri.parse("https://" + from + "/"));
+        String tapped = tap;
+        WebView probe = new WebView(this);
+        boolean[] done = {false};
+        java.util.function.Consumer<String> decide = target -> {
+            if (done[0]) return;
+            done[0] = true;
+            probe.stopLoading();
+            view.post(probe::destroy);
+            if (target == null || !URLUtil.isNetworkUrl(target)) {
+                note(view, "WINDOW refused " + target);
+                countBlocked(view);
+                return;
+            }
+            String th = Uri.parse(target).getHost();
+            String tapHost = tapped == null || tapped.isEmpty() ? null : Uri.parse(tapped).getHost();
+            boolean ok = ours || !prefs.adsOn() || tapHost != null && sameSite(tapHost, th) && !blocker.popup(target, from);
+            note(view, "WINDOW " + (ok ? "opened " : "refused ") + target + " tap=" + tapped);
+            if (ok) open(view, target);
+            else countBlocked(view);
+        };
+        probe.setWebViewClient(new WebViewClient() {
+            @Override
+            public boolean shouldOverrideUrlLoading(WebView t, WebResourceRequest r) {
+                decide.accept(r.getUrl().toString());
+                return true;
+            }
+
+            @Override
+            public void onPageStarted(WebView t, String url, Bitmap icon) {
+                if (url != null && !url.startsWith("about:")) decide.accept(url);
+            }
+        });
+        ((WebView.WebViewTransport) msg.obj).setWebView(probe);
+        msg.sendToTarget();
+        view.postDelayed(() -> decide.accept(null), 4000);
+        return true;
+    }
+
     private void showSiteInfo() {
         String url = web.getUrl();
         if (url == null) return;
@@ -1530,6 +1802,13 @@ public final class MainActivity extends Activity {
         card.addView(infoLine(u.getHost() == null ? url : u.getHost(), R.color.dim, 10));
         java.util.concurrent.atomic.AtomicInteger n = blockedOn.get(web);
         if (n != null && n.get() > 0) card.addView(infoLine(getString(R.string.site_blocked, n.get()), R.color.dim, 8));
+        long[] t = timing.get(web);
+        java.util.concurrent.atomic.AtomicInteger req = requestsOn.get(web);
+        if (t != null && t[1] > 0) {
+            String shown = String.format(java.util.Locale.getDefault(), "%.1f", (t[1] - t[0]) / 1000.0);
+            String full = t[2] > 0 ? String.format(java.util.Locale.getDefault(), "%.1f", (t[2] - t[0]) / 1000.0) : "-";
+            card.addView(infoLine(getString(R.string.site_speed, shown, full, req == null ? 0 : req.get()), R.color.dim, 4));
+        }
         TextView perms = infoLine(getString(R.string.site_perms), R.color.text, 16);
         perms.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
         card.addView(perms);
@@ -1746,7 +2025,7 @@ public final class MainActivity extends Activity {
         setupWeb(w);
         setupPull(w);
         tabs.add(w);
-        w.loadUrl(url);
+        open(w, url);
         tabCount.setText(tabs.size() > 99 ? ":D" : String.valueOf(tabs.size()));
         android.widget.Toast.makeText(this, R.string.link_opened, android.widget.Toast.LENGTH_SHORT).show();
     }
@@ -1798,7 +2077,7 @@ public final class MainActivity extends Activity {
         shade.animate().alpha(1f).setDuration(180).start();
         sheet.setTranslationY(root.getHeight() * 0.3f);
         sheet.animate().translationY(0).setDuration(320).setInterpolator(new PathInterpolator(.2f, .8f, .2f, 1f)).start();
-        w.loadUrl(url);
+        open(w, url);
     }
 
     private void closePreview(boolean keep) {
@@ -1903,6 +2182,7 @@ public final class MainActivity extends Activity {
         card.addView(toggleRow(R.drawable.ic_shield_check, R.string.safe_search, prefs.safeOn(), on -> {
             prefs.setSafeOn(on);
             Engine.safeOff = !on;
+            applyTaste();
             applySafeCookies();
             local.dropJobs();
             safeChanged[0] = true;
@@ -2061,7 +2341,7 @@ public final class MainActivity extends Activity {
 
     private WebResourceResponse guardPage(Uri u) {
         String host = android.text.TextUtils.htmlEncode(normalHost(u.getHost()));
-        String pass = "https://mojinga.local/guard-pass?u=" + Uri.encode(u.toString());
+        String pass = "https://mojinga.local/guard-pass?k=" + passKey + "&u=" + Uri.encode(u.toString());
         String html = "<!doctype html><html><head><meta charset=utf-8><meta name=viewport content=\"width=device-width,initial-scale=1\">"
                 + "<style>body{margin:0;padding:48px 24px;background:#0e1830;color:#e8ecf6;font:16px/1.5 system-ui,sans-serif}"
                 + "h1{font-size:22px;margin:0 0 12px;color:#faacee}p{margin:0 0 28px;color:#b8c0d8}"
@@ -2119,6 +2399,11 @@ public final class MainActivity extends Activity {
     }
 
     private void forgetAndClose() {
+        pickKeys = null;
+        com.mojinga.search.Taste t = taste;
+        com.mojinga.search.Taste.active = null;
+        if (t != null) t.clear();
+        tasteStore.clear();
         local.forget();
         scout.destroy();
         web.loadUrl("about:blank");
@@ -2167,6 +2452,9 @@ public final class MainActivity extends Activity {
 
     @Override
     protected void onStop() {
+        settlePick();
+        com.mojinga.search.Taste t = taste;
+        if (t != null) new Thread(() -> tasteStore.save(t), "taste-save").start();
         if (web != null) {
             web.onPause();
             web.pauseTimers();

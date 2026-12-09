@@ -123,6 +123,11 @@ main.vids { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px
 .vround { flex: none; width: 48px; height: 48px; border: 0; border-radius: 50%; background: var(--field); color: var(--text); display: flex; align-items: center; justify-content: center; }
 .vround svg { width: 22px; height: 22px; }
 .vround:active, .vx:active { filter: brightness(1.25); }
+.vchips { display: flex; gap: 8px; overflow-x: auto; padding: 0 12px 12px; scrollbar-width: none; }
+.vchips::-webkit-scrollbar { display: none; }
+.vchips:empty { display: none; }
+.vchips button { flex: none; height: 34px; padding: 0 14px; border: 0; border-radius: 17px; background: var(--card); color: var(--body); font: inherit; font-size: 13px; white-space: nowrap; }
+.vchips button.on { background: var(--accent); color: var(--bg); font-weight: 600; }
 .vsim { display: flex; flex-wrap: wrap; gap: 6px; padding: 0 12px; }
 .vsim button.gone { display: none; }
 .vsim::after { content: ""; flex-grow: 100000; }
@@ -177,6 +182,7 @@ main.vids { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px
       <a class="vround" id="vopen"><svg viewBox="0 0 24 24"><path d="M2.062 12.348a1 1 0 0 1 0-.696 10.75 10.75 0 0 1 19.876 0 1 1 0 0 1 0 .696 10.75 10.75 0 0 1-19.876 0"/><circle cx="12" cy="12" r="3"/></svg></a>
       <button class="vround" id="vmenu"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="1"/><circle cx="12" cy="5" r="1"/><circle cx="12" cy="19" r="1"/></svg></button>
     </div>
+    <div class="vchips" id="vchips"></div>
     <div class="vsim" id="vsim"></div>
     <div class="loadmore" id="vload"></div>
   </div>
@@ -187,37 +193,37 @@ main.vids { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px
 (function () {
   var LS = {
     tr: {
-      visit: "Siteyi aç", openImg: "Görseli aç", reverse: "%s ile görselle ara", similar: "Benzer görseller", related: "Benzer aramalar", web: "Tümü", forums: "Forumlar", images: "Görseller", videos: "Videolar", none: "Sonuç yok", wait: "Aranıyor",
+      same: "Aynısı", visit: "Siteyi aç", openImg: "Görseli aç", reverse: "%s ile görselle ara", similar: "Benzer görseller", related: "Benzer aramalar", web: "Tümü", forums: "Forumlar", images: "Görseller", videos: "Videolar", none: "Sonuç yok", wait: "Aranıyor",
       found: "Bulan motorlar", links: "Sitelerden bağlantı", insite: "Site içi arama", boost: "Bu siteyi öne çıkar", demote: "Bu siteyi geri it", block: "Bu siteyi engelle",
       copy: "Bağlantıyı kopyala", copied: "Kopyalandı", verify: "Doğrula"
     },
     en: {
-      visit: "Visit site", openImg: "Open image", reverse: "Search this image on %s", similar: "Similar images", related: "Related searches", web: "All", forums: "Forums", images: "Images", videos: "Videos", none: "No results", wait: "Searching",
+      same: "Same", visit: "Visit site", openImg: "Open image", reverse: "Search this image on %s", similar: "Similar images", related: "Related searches", web: "All", forums: "Forums", images: "Images", videos: "Videos", none: "No results", wait: "Searching",
       found: "Found by", links: "Linked from sites", insite: "Site search", boost: "Boost this site", demote: "Push this site down", block: "Block this site",
       copy: "Copy link", copied: "Copied", verify: "Verify"
     },
     de: {
-      visit: "Website öffnen", openImg: "Bild öffnen", reverse: "Bild mit %s suchen", similar: "Ähnliche Bilder", related: "Ähnliche Suchen", web: "Alle", forums: "Foren", images: "Bilder", videos: "Videos", none: "Keine Ergebnisse", wait: "Suche läuft",
+      same: "Gleiche", visit: "Website öffnen", openImg: "Bild öffnen", reverse: "Bild mit %s suchen", similar: "Ähnliche Bilder", related: "Ähnliche Suchen", web: "Alle", forums: "Foren", images: "Bilder", videos: "Videos", none: "Keine Ergebnisse", wait: "Suche läuft",
       found: "Gefunden von", links: "Von Websites verlinkt", insite: "Websitesuche", boost: "Diese Website hochstufen", demote: "Diese Website herabstufen", block: "Diese Website blockieren",
       copy: "Link kopieren", copied: "Kopiert", verify: "Bestätigen"
     },
     fr: {
-      visit: "Ouvrir le site", openImg: "Ouvrir l'image", reverse: "Rechercher cette image sur %s", similar: "Images similaires", related: "Recherches associées", web: "Tout", forums: "Forums", images: "Images", videos: "Vidéos", none: "Aucun résultat", wait: "Recherche",
+      same: "Identiques", visit: "Ouvrir le site", openImg: "Ouvrir l'image", reverse: "Rechercher cette image sur %s", similar: "Images similaires", related: "Recherches associées", web: "Tout", forums: "Forums", images: "Images", videos: "Vidéos", none: "Aucun résultat", wait: "Recherche",
       found: "Trouvé par", links: "Lié depuis des sites", insite: "Recherche sur le site", boost: "Mettre ce site en avant", demote: "Reléguer ce site", block: "Bloquer ce site",
       copy: "Copier le lien", copied: "Copié", verify: "Vérifier"
     },
     es: {
-      visit: "Abrir sitio", openImg: "Abrir imagen", reverse: "Buscar esta imagen en %s", similar: "Imágenes similares", related: "Búsquedas relacionadas", web: "Todo", forums: "Foros", images: "Imágenes", videos: "Vídeos", none: "Sin resultados", wait: "Buscando",
+      same: "Iguales", visit: "Abrir sitio", openImg: "Abrir imagen", reverse: "Buscar esta imagen en %s", similar: "Imágenes similares", related: "Búsquedas relacionadas", web: "Todo", forums: "Foros", images: "Imágenes", videos: "Vídeos", none: "Sin resultados", wait: "Buscando",
       found: "Encontrado por", links: "Enlazado desde sitios", insite: "Búsqueda en el sitio", boost: "Destacar este sitio", demote: "Bajar este sitio", block: "Bloquear este sitio",
       copy: "Copiar enlace", copied: "Copiado", verify: "Verificar"
     },
     pt: {
-      visit: "Abrir site", openImg: "Abrir imagem", reverse: "Pesquisar esta imagem no %s", similar: "Imagens semelhantes", related: "Pesquisas relacionadas", web: "Tudo", forums: "Fóruns", images: "Imagens", videos: "Vídeos", none: "Nenhum resultado", wait: "Pesquisando",
+      same: "Iguais", visit: "Abrir site", openImg: "Abrir imagem", reverse: "Pesquisar esta imagem no %s", similar: "Imagens semelhantes", related: "Pesquisas relacionadas", web: "Tudo", forums: "Fóruns", images: "Imagens", videos: "Vídeos", none: "Nenhum resultado", wait: "Pesquisando",
       found: "Encontrado por", links: "Link de outros sites", insite: "Busca no site", boost: "Destacar este site", demote: "Rebaixar este site", block: "Bloquear este site",
       copy: "Copiar link", copied: "Copiado", verify: "Verificar"
     },
     ru: {
-      visit: "Открыть сайт", openImg: "Открыть изображение", reverse: "Искать изображение в %s", similar: "Похожие изображения", related: "Похожие запросы", web: "Все", forums: "Форумы", images: "Картинки", videos: "Видео", none: "Ничего не найдено", wait: "Поиск",
+      same: "Такие же", visit: "Открыть сайт", openImg: "Открыть изображение", reverse: "Искать изображение в %s", similar: "Похожие изображения", related: "Похожие запросы", web: "Все", forums: "Форумы", images: "Картинки", videos: "Видео", none: "Ничего не найдено", wait: "Поиск",
       found: "Нашли", links: "Ссылки с сайтов", insite: "Поиск по сайту", boost: "Поднять этот сайт", demote: "Опустить этот сайт", block: "Заблокировать этот сайт",
       copy: "Копировать ссылку", copied: "Скопировано", verify: "Подтвердить"
     }
@@ -690,7 +696,56 @@ main.vids { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px
     return out.length ? out.slice(0, 7).join(" ") : null;
   }
 
+  var subSeq = 0;
+
   function loadSimilar(r) {
+    var mine = ++subSeq;
+    var chips = document.getElementById("vchips");
+    chips.textContent = "";
+    simSeq++;
+    document.getElementById("vsim").textContent = "";
+    document.getElementById("vload").className = "loadmore on";
+    var started = false;
+    function start(sub) {
+      started = true;
+      runSimilar(r, sub);
+    }
+    var timer = setTimeout(function () { if (mine === subSeq && !started) start(null); }, 3000);
+    fetch("/api/subniche?q=" + encodeURIComponent(q) + "&u=" + encodeURIComponent(r.url))
+      .then(function (res) { return res.json(); })
+      .then(function (d) {
+        if (mine !== subSeq) return;
+        var tags = d.tags || [], qs = d.queries || [];
+        if (!qs.length) {
+          clearTimeout(timer);
+          if (!started) start(null);
+          return;
+        }
+        var buttons = [];
+        function pick(i) {
+          buttons.forEach(function (b, k) { b.className = k === i ? "on" : ""; });
+          runSimilar(r, i < qs.length ? qs[i] : null);
+        }
+        tags.concat([L.same]).forEach(function (t, i) {
+          var b = el("button", null, t);
+          b.addEventListener("click", function () { if (b.className !== "on") pick(i); });
+          buttons.push(b);
+          chips.appendChild(b);
+        });
+        clearTimeout(timer);
+        if (started) buttons[buttons.length - 1].className = "on";
+        else {
+          started = true;
+          pick(0);
+        }
+      })
+      .catch(function () {
+        clearTimeout(timer);
+        if (mine === subSeq && !started) start(null);
+      });
+  }
+
+  function runSimilar(r, sub) {
     var my = ++simSeq;
     var box = document.getElementById("vsim");
     var load = document.getElementById("vload");
@@ -700,7 +755,7 @@ main.vids { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px
     var titleQuery = simQuery(r);
     var lensOk = /^https?:\/\//.test(self || "");
     var all = { items: [] }, known = {}, shown = 0, pending = [], kept = [], lensTitles = [];
-    var mine, tick = 0, DUP = 0.12, TWIN = 0.1, WAIT_MS = 2500, streams = [], last = null;
+    var mine, tick = 0, DUP = sub ? 0.2 : 0.12, TWIN = 0.1, WAIT_MS = 2500, streams = [], last = null;
     var queue = [], active = 0, started = 0, budget = 24, PARALLEL = 6, STEP = 24;
     var mineReady = signature(r.thumb || r.media).then(function (sg) { mine = sg; });
 
@@ -828,8 +883,9 @@ main.vids { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px
     }
 
     var titleHelps = fold(titleQuery) !== fold(q || "");
-    if (titleHelps || !lensOk) stream(imagesUrl(titleQuery), false);
-    if (lensOk) {
+    if (sub) stream(imagesUrl(sub), false);
+    else if (titleHelps || !lensOk) stream(imagesUrl(titleQuery), false);
+    if (lensOk && !sub) {
       stream("/api/state?q=" + encodeURIComponent(self) + "&tab=similar&light=1", true, function () {
         var topic = topicQuery(lensTitles);
         if (topic && fold(topic) !== fold(titleQuery)) stream(imagesUrl(topic), false);

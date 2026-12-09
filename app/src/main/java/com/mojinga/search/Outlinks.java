@@ -80,9 +80,6 @@ final class Outlinks {
                     + "|\\b404\\b|not found|access denied|just a moment|attention required|account suspended"
                     + "|default web page|welcome to nginx|it works!|index of /|not a bot|checking your browser|verify you are human"
                     + "|moved permanently|\\b30[1278]\\b");
-    private static final Pattern ADULT = Pattern.compile(
-            "\\b(porn\\w*|xxx|nsfw|hentai|nudes?|naked|erotic\\w*|fetish\\w*|bdsm|kinky?|bondage|onlyfans|escorts?|sexy?|milf"
-                    + "|rule34|camgirls?|lewd|18\\+|adults? only|porno|seks|sikis)\\b");
     private static final Set<String> GENERIC_NAME = Set.of("link", "links", "home", "anasayfa", "ana sayfa", "more", "next",
             "previous", "read more", "devami", "tumu", "all", "about", "contact", "iletisim", "hakkinda", "blog", "forum",
             "news", "haberler", "login", "giris", "kayit", "register", "search", "ara", "menu", "top", "back", "geri", "page");
@@ -304,8 +301,12 @@ final class Outlinks {
                 }
             }
             links(doc, r, terms, out);
+            List<String> topic = Fit.topic(text);
+            Fit.note(r.url, topic, doc);
+            double fit = Fit.of(topic, r.url);
             log.add("page " + r.url + " " + body.length / 1024 + " KB " + (System.currentTimeMillis() - t0) + " ms -> links "
-                    + out.links.size() + ", directory " + out.dir.size() + ", site search " + out.insite.size());
+                    + out.links.size() + ", directory " + out.dir.size() + ", site search " + out.insite.size()
+                    + (fit < 0 ? "" : String.format(java.util.Locale.ROOT, ", topic %.0f%%", fit * 100)));
         } catch (Exception e) {
             log.add("page " + r.url + " failed: " + e.getMessage());
         }
@@ -432,7 +433,7 @@ final class Outlinks {
             String title = doc.title().trim();
             String desc = doc.select("meta[name=description], meta[property=og:description]").attr("content").trim();
             if (title.isEmpty() || DEAD.matcher(title).find() || adult(doc, url)) return null;
-            if (safe() && ADULT.matcher(Ranker.fold(title + " " + desc)).find()) return null;
+            if (safe() && adultText(Ranker.fold(title + " " + desc))) return null;
             boolean same = Ranker.squash(Ranker.fold(title)).contains(sq);
             double rel = cover(title + " " + desc, terms);
             if (rel == 0 || !same && !(overlap(name, title, "") && rel >= 0.5)) return null;
@@ -486,7 +487,7 @@ final class Outlinks {
             if (doc.select("a[href], p").size() < 3 && doc.text().length() < 200) return null;
             String desc = doc.select("meta[name=description]").attr("content").trim();
             if (desc.isEmpty()) desc = doc.select("meta[property=og:description]").attr("content").trim();
-            if (safe() && ADULT.matcher(Ranker.fold(title + " " + desc + " " + c.context + " " + c.anchor)).find()) return null;
+            if (safe() && adultText(Ranker.fold(title + " " + desc + " " + c.context + " " + c.anchor))) return null;
             if (cover(title + " " + desc, terms) == 0 && !c.anchor.isEmpty() && !overlap(c.anchor, title, c.host)) return null;
             String snippet = desc;
             if (cover(title + " " + desc, terms) < 0.5 && cover(c.context, terms) > cover(desc, terms)) snippet = c.context;
@@ -537,7 +538,7 @@ final class Outlinks {
         for (Hit h : out) {
             if (kept.size() >= PER_SITE) break;
             if (h.url.isEmpty() || h.title.isEmpty() || Sites.key(h.url).equals(self)) continue;
-            if (safe() && ADULT.matcher(Ranker.fold(h.title + " " + h.snippet)).find()) continue;
+            if (safe() && adultText(Ranker.fold(h.title + " " + h.snippet))) continue;
             if (cover(h.title + " " + h.snippet, terms) < (terms.size() >= 2 ? 0.5 : 1)) continue;
             String title = name.isEmpty() || h.title.toLowerCase(Locale.ROOT).contains(name.toLowerCase(Locale.ROOT))
                     ? h.title : h.title + " - " + name;
@@ -691,13 +692,17 @@ final class Outlinks {
         return !com.mojinga.engine.Engine.safeOff;
     }
 
+    private static boolean adultText(String folded) {
+        return Lex.any(folded, LexData.OUT_HEAD, LexData.OUT);
+    }
+
     private static boolean adult(Document doc, String url) {
         if (!safe()) return false;
         if (Ranker.adultSite(Sites.host(url))) return true;
         String rating = doc.select("meta[name=rating], meta[name=RATING]").attr("content").toLowerCase(Locale.ROOT);
         if (rating.contains("adult") || rating.contains("rta-5042") || rating.contains("mature")) return true;
         String text = doc.title() + " " + doc.select("meta[name=description], meta[property=og:description], meta[name=keywords]").eachAttr("content");
-        return ADULT.matcher(Ranker.fold(text)).find();
+        return adultText(Ranker.fold(text));
     }
 
     private static String secure(String url) {

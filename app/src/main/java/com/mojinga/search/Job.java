@@ -35,6 +35,7 @@ public final class Job {
     private static final Set<String> WEAK_MEDIA = Set.of("openverse", "sepia");
     private static final int MAX_EXPLORE = 8;
     private static final Map<String, Integer> EXCLUDE_CAP = Map.of("google", 29, "ddg", 15);
+    private static final Map<String, Integer> NICHE_EXCLUDE = Map.of("google", 29, "ddg", 15, "bing", 8);
     private static final Set<String> RELATED_ENGINES = Set.of("google", "bing", "ddg", "yandex");
     private static final Set<String> MAINSTREAM = Set.of("google", "bing", "ddg");
     private static final Set<String> PREFETCH = Set.of("google", "bing", "ddg");
@@ -98,6 +99,8 @@ public final class Job {
     private final Set<String> otherHosts = new java.util.LinkedHashSet<>();
     private final Set<String> seenKeys = new HashSet<>();
     private final Set<String> staleEngines = new HashSet<>();
+    private final Set<String> nicheStale = new HashSet<>();
+    private final Set<String> shownDomains = java.util.concurrent.ConcurrentHashMap.newKeySet();
     private final Set<String> blockedEngines = new HashSet<>();
 
     public Job(Meta meta, Http http, String text, Tab tab) {
@@ -275,6 +278,7 @@ public final class Job {
                 lastPageHits += fresh;
                 if (fresh == 0 && !batch.isEmpty() && !relating && !nichePages.contains(index)) staleEngines.add(status.engine);
             }
+            if (nichePages.contains(index) && fresh == 0 && !batch.isEmpty()) nicheStale.add(status.engine);
             pages.get(index).addAll(batch);
         }
         if (index == 0 && tab == Tab.WEB) {
@@ -394,16 +398,16 @@ public final class Job {
         return out.size() > MAX_RELATED ? new ArrayList<>(out.subList(0, MAX_RELATED)) : out;
     }
 
-    private static final java.util.regex.Pattern TAG_HREF = java.util.regex.Pattern.compile(
+    static final java.util.regex.Pattern TAG_HREF = java.util.regex.Pattern.compile(
             "/(tags?|categor(y|ies)|genres?|niches?|search|keywords?|topics?|kategori(ler)?|etiket(ler)?|tur(ler)?|kategorie[n]?|generos?|categorias?|categorie|etiquetas?)/|[?&](search|s|q|k|tags?|category|genre|kategori|etiket|tur)=|/wiki/(Category|Kategori|Kategorie):",
             java.util.regex.Pattern.CASE_INSENSITIVE);
-    private static final Set<String> TAG_SORT = Set.of("views", "relevance", "rating", "duration", "date", "added", "length",
+    static final Set<String> TAG_SORT = Set.of("views", "relevance", "rating", "duration", "date", "added", "length",
             "most popular", "most viewed today", "best", "hottest", "featured", "recommended", "upload date", "comments");
-    private static final Set<String> PLAIN_WORDS = Set.of("free", "best", "new", "hd", "top", "online", "watch", "video", "videos",
-            "latest", "popular", "full", "hot", "xxx", "porn", "porno", "tube", "clip", "clips", "movie", "movies", "views",
-            "relevance", "sex", "site", "sites", "list", "page", "archive", "archives", "stream", "download");
-    private static final Set<String> TAG_UI = Set.of("next", "prev", "previous", "more", "show more", "see more", "load more",
-            "view all", "see all", "most viewed", "most recent", "most relevant", "top rated", "newest", "latest", "longest",
+    static final Set<String> PLAIN_WORDS = Set.of("free", "best", "new", "hd", "top", "online", "watch", "video", "videos",
+            "latest", "popular", "full", "hot", "tube", "clip", "clips", "movie", "movies", "views",
+            "relevance", "site", "sites", "list", "page", "archive", "archives", "stream", "download");
+    static final Set<String> TAG_UI = Set.of("next", "prev", "previous", "more", "show more", "see more", "load more",
+            "view all", "see all", "this week", "this month", "most viewed", "most recent", "most relevant", "top rated", "newest", "latest", "longest",
             "popular", "random", "trending", "faq", "home", "categories", "category", "tags", "tag", "genres", "genre",
             "channels", "photos", "videos", "free videos", "short videos", "premium videos", "gifs", "live", "login",
             "log in", "sign up", "sign in", "search", "year", "month", "week", "today", "all", "hd", "vr", "hits",
@@ -411,9 +415,9 @@ public final class Job {
             "terms", "news", "blog", "forum", "forums", "images", "community", "store", "shop", "menu", "english",
             "alle", "neueste", "beste", "beliebt", "deutsch", "suche", "weiter", "tumu", "en yeni", "en iyi", "populer",
             "ara", "ileri", "turkce", "tous", "nouveau", "populaires", "recherche", "suivant", "todos", "nuevos",
-            "populares", "buscar", "siguiente", "porn", "porno", "pornos", "porns", "sex", "xxx", "video", "tube",
-            "amateur", "amateure", "hd porn", "free porn", "new", "best", "hot", "top", "full");
-    private static final java.util.regex.Pattern TAG_UI_START = java.util.regex.Pattern.compile(
+            "populares", "buscar", "siguiente", "video", "tube",
+            "amateur", "amateure", "new", "best", "hot", "top", "full");
+    static final java.util.regex.Pattern TAG_UI_START = java.util.regex.Pattern.compile(
             "^(all|view|browse|see|more|show|find|go to|back to|load) ");
     private static final int NICHE_PAGES = 4;
     private static final int NICHE_PER_PAGE = 6;
@@ -426,8 +430,10 @@ public final class Job {
     private boolean nichesDone;
     private final Map<String, String> phraseTagShown = new HashMap<>();
     private final Map<String, Set<Integer>> phraseTagPages = new HashMap<>();
-    private static final java.util.regex.Pattern NO_TAG = java.util.regex.Pattern.compile(
-            "(^|[^\\p{L}])(lesbian\\w*|lesbo\\w*|lesbisch\\w*|lesben|lezbiyen\\w*|gay|gays|gey|schwul\\w*)([^\\p{L}]|$)");
+    static final java.util.regex.Pattern PERSON_HREF = java.util.regex.Pattern.compile(
+            "/(models?|performers?|actors?|actress(es)?|celebs?|celebrities|orientation)(/|$)");
+    private static final java.util.regex.Pattern PERSON_CLASS = java.util.regex.Pattern.compile("(?i)performer|model|actor|actress|celeb");
+    private static final int MAX_PER_SITE = 3;
     private static final long NICHE_START_MS = 2500;
     private final Set<String> nicheUsed = new HashSet<>();
     private boolean lastWasNiche;
@@ -504,6 +510,7 @@ public final class Job {
                         int at = next.getAndIncrement();
                         if (at >= urls.size()) return;
                         String url = urls.get(at);
+                        String first = url;
                         try {
                             long t0 = System.currentTimeMillis();
                             byte[] body = http.prefix(url, saving ? SAVER_NICHE_BYTES : NICHE_BYTES);
@@ -526,7 +533,10 @@ public final class Job {
                                 log("page " + url + " is " + lang + ", using " + alt);
                                 url = alt;
                             }
-                            List<String> tags = tagsOf(doc, url);
+                            List<String> topic = Fit.topic(query.text);
+                            Fit.note(first, topic, doc);
+                            double fit = Fit.of(topic, first);
+                            List<String> tags = tagsOf(doc, url, query);
                             notePhraseTags(tags, at);
                             if (!tags.isEmpty()) {
                                 List<List<String>> sofar = new ArrayList<>();
@@ -545,7 +555,8 @@ public final class Job {
                                     }
                                 }
                             }
-                            log("page " + url + " " + body.length / 1024 + " KB " + (System.currentTimeMillis() - t0) + " ms -> " + tags);
+                            log("page " + url + " " + body.length / 1024 + " KB " + (System.currentTimeMillis() - t0) + " ms -> " + tags
+                                    + (fit < 0 ? "" : String.format(java.util.Locale.ROOT, " topic %.0f%%", fit * 100)));
                         } catch (java.io.IOException | RuntimeException e) {
                             log("page " + url + " failed: " + e);
                         }
@@ -649,7 +660,32 @@ public final class Job {
         return dot < 0 ? domain : domain.substring(0, dot);
     }
 
-    private List<String> tagsOf(org.jsoup.nodes.Document doc, String url) {
+    static boolean tagUi(String t) {
+        return TAG_UI.contains(t) || LexData.TAG_UI.has(t);
+    }
+
+    static boolean plainWord(String w) {
+        return PLAIN_WORDS.contains(w) || LexData.PLAIN.has(w);
+    }
+
+    static boolean noTag(String f) {
+        return Lex.any(f, LexData.NO_TAG_HEAD, LexData.NO_TAG);
+    }
+
+    private static boolean person(org.jsoup.nodes.Element a) {
+        String href = a.attr("href");
+        if (PERSON_HREF.matcher(href).find()) return true;
+        String[] seg = href.split("/", -1);
+        for (int i = 1; i < seg.length; i++) if (LexData.PERSON_SEG.has(seg[i])) return true;
+        org.jsoup.nodes.Element e = a;
+        for (int i = 0; i < 3 && e != null; i++, e = e.parent()) {
+            if (PERSON_CLASS.matcher(e.className()).find()) return true;
+            if (LexData.PERSON_CLASS.find(e.className().toLowerCase(java.util.Locale.ROOT))) return true;
+        }
+        return false;
+    }
+
+    static List<String> tagsOf(org.jsoup.nodes.Document doc, String url, Query query) {
         java.util.Locale locale = query.turkish() ? java.util.Locale.forLanguageTag("tr") : java.util.Locale.ROOT;
         List<String> terms = Ranker.terms(query.text);
         String self = Ranker.fold(query.text).trim();
@@ -662,7 +698,7 @@ public final class Job {
         String text = " " + Ranker.fold(doc.body() == null ? "" : doc.body().text()).replaceAll("[^\\p{L}\\p{N}]+", " ") + " ";
         Map<String, Integer> extra = new HashMap<>();
         for (org.jsoup.nodes.Element a : doc.select("a[href]")) {
-            if (!TAG_HREF.matcher(a.attr("href")).find()) continue;
+            if (!TAG_HREF.matcher(a.attr("href")).find() || person(a)) continue;
             String target = bare(Sites.host(a.absUrl("href")));
             if (!target.equals(home) && !target.endsWith("." + home) && !home.endsWith("." + target)) continue;
             String t = a.text().toLowerCase(locale).replaceAll("\\(.*?\\)", " ");
@@ -670,10 +706,10 @@ public final class Job {
             if (slash > 0) t = t.substring(0, slash);
             t = t.replaceAll("^#", "").replaceAll("\\s+", " ").trim();
             if (t.length() < 3 || t.length() > 28 || !t.matches("[\\p{L}][\\p{L} '&-]*[\\p{L}]")) continue;
-            if (t.split(" ").length > 3 || TAG_UI.contains(t) || TAG_SORT.contains(t) || TAG_UI_START.matcher(t).find()) continue;
+            if (t.split(" ").length > 3 || tagUi(t) || TAG_SORT.contains(t) || TAG_UI_START.matcher(t).find()) continue;
             String f = Ranker.fold(t);
-            if (NO_TAG.matcher(f).find()) continue;
-            if (f.equals(self) || !seen.add(f) || TAG_UI.contains(f) || terms.containsAll(Ranker.terms(f))) continue;
+            if (noTag(f)) continue;
+            if (f.equals(self) || !seen.add(f) || tagUi(f) || terms.containsAll(Ranker.terms(f))) continue;
             boolean brand = false;
             for (String w : f.split("[^\\p{L}]+")) {
                 if (w.length() >= 4 && !terms.contains(w) && site.contains(w)) brand = true;
@@ -753,12 +789,87 @@ public final class Job {
         return niches;
     }
 
+    private Dig dig;
+    private boolean queryNoted;
+
+    public void startDig(List<Result> ranked) {
+        Taste t = Taste.active;
+        if (t == null || ranked.isEmpty() || Ops.link(query.text) != null || !Ranker.adultSet(query.text, ranked)) return;
+        List<String> keys = Taste.queryKeys(query.text);
+        if (keys.isEmpty()) return;
+        long now = System.currentTimeMillis();
+        Dig d = null;
+        synchronized (this) {
+            if (queryNoted) return;
+            queryNoted = true;
+            if (tab == Tab.WEB) {
+                String core = keys.get(0);
+                List<String> cores = new ArrayList<>();
+                cores.add(core);
+                for (String k : t.top(saving ? 1 : 2, false, now)) {
+                    if (!core.contains(k) && !k.contains(core)) cores.add(core + " " + k);
+                }
+                d = new Dig(meta, http, saving, cores, new HashSet<>(blockedEngines));
+                dig = d;
+            }
+        }
+        t.credit(keys, Taste.QUERY, now);
+        if (d != null) {
+            d.start(() -> {
+                synchronized (Job.this) {
+                    version++;
+                    Job.this.notifyAll();
+                }
+            });
+        }
+    }
+
+    public synchronized Dig dig() {
+        return dig;
+    }
+
+    public List<String> tasteKeys(String url) {
+        Taste t = Taste.active;
+        if (t == null || url == null) return new ArrayList<>();
+        String key = Sites.key(url);
+        String title = null;
+        String snippet = "";
+        List<String> vocab = new ArrayList<>();
+        synchronized (this) {
+            for (List<Hit> page : pages) {
+                for (Hit h : page) {
+                    if (title == null && (Sites.key(h.url).equals(key) || h.media != null && h.media.equals(url))) {
+                        title = h.title;
+                        snippet = h.snippet == null ? "" : h.snippet;
+                    }
+                }
+            }
+            if (nicheRanked != null) vocab.addAll(nicheRanked);
+        }
+        if (title == null) return new ArrayList<>();
+        String host = Sites.host(url);
+        boolean adult = Ranker.adultWords(query.text) || Ranker.adultSite(host)
+                || LexData.SIGN.find(Ranker.fold(title + " " + snippet + " " + url));
+        if (!adult) return new ArrayList<>();
+        vocab.addAll(t.known());
+        vocab.addAll(Taste.queryKeys(query.text));
+        List<String> keys = Taste.keysOf(title, snippet, url, vocab);
+        for (String w : Taste.titleKeys(title)) if (!keys.contains(w)) keys.add(w);
+        return keys;
+    }
+
     private List<String> nicheQueries() {
         List<String> out = relatedQueries();
         if (nicheRanked == null) return out;
         String base = query.text.trim();
         List<String> terms = Ranker.terms(base);
-        for (String tag : nicheRanked) addQuery(out, withQuery(base, terms, tag));
+        List<String> order = new ArrayList<>(nicheRanked);
+        Taste t = Taste.active;
+        if (t != null && Ranker.adultWords(base)) {
+            long now = System.currentTimeMillis();
+            order.sort((a, b) -> Double.compare(Math.max(0, t.weight(Taste.tag(b), now)), Math.max(0, t.weight(Taste.tag(a), now))));
+        }
+        for (String tag : order) addQuery(out, withQuery(base, terms, tag));
         return out;
     }
 
@@ -778,8 +889,9 @@ public final class Job {
         Set<String> mine = wordSet(q);
         Set<String> self = wordSet(query.text);
         if (mine.isEmpty() || mine.equals(self)) return;
+        if (Ranker.adultWords(query.text) && !Ranker.adultWords(q)) return;
         boolean extra = false;
-        for (String w : mine) if (!self.contains(w) && !PLAIN_WORDS.contains(w)) extra = true;
+        for (String w : mine) if (!self.contains(w) && !plainWord(w)) extra = true;
         if (!extra && mine.containsAll(self)) return;
         for (String o : out) if (wordSet(o).equals(mine)) return;
         out.add(q);
@@ -843,9 +955,26 @@ public final class Job {
         return nextNicheQuery() != null;
     }
 
+    private List<String> crowdedDomains() {
+        String subject = Ranker.squash(Ranker.fold(query.text));
+        Map<String, Integer> count = new HashMap<>();
+        for (List<Hit> page : pages) {
+            for (Hit h : page) {
+                String d = domain(Sites.host(h.url));
+                String l = label(d);
+                if (d.isEmpty() || !shownDomains.contains(d) || l.length() >= 4 && subject.length() >= 4 && (subject.contains(l) || l.contains(subject))) continue;
+                count.merge(d, 1, Integer::sum);
+            }
+        }
+        List<String> out = new ArrayList<>(count.keySet());
+        out.sort((a, b) -> Integer.compare(count.get(b), count.get(a)));
+        return out;
+    }
+
     private boolean moreNiches() {
         int n = 0;
         String text;
+        List<String> crowded = crowdedDomains();
         while (n == 0 && (text = nextNicheQuery()) != null) {
             nicheUsed.add(text);
             Query nq = new Query(text);
@@ -853,17 +982,31 @@ public final class Job {
             merged.add(null);
             int index = pages.size() - 1;
             nichePages.add(index);
+            int excluded = 0;
+            int words = text.trim().split("\\s+").length;
             for (Engine e : meta.runnable(nq, tab.vertical())) {
-                if (blockedEngines.contains(e.id) || !STRONG_ENGINES.contains(e.id)) continue;
+                if (blockedEngines.contains(e.id) || !STRONG_ENGINES.contains(e.id) || nicheStale.contains(e.id)) continue;
+                Query eq = nq;
+                Integer cap = NICHE_EXCLUDE.get(e.id);
+                if (cap != null && !crowded.isEmpty()) {
+                    int take = Math.min(crowded.size(), Math.max(0, e.id.equals("google") ? 31 - words : cap));
+                    StringBuilder b = new StringBuilder(text.trim());
+                    for (String d : crowded.subList(0, take)) b.append(" -site:").append(d);
+                    Query xq = new Query(b.toString());
+                    if (take > 0 && meta.runnable(xq, tab.vertical()).contains(e)) {
+                        eq = xq;
+                        excluded = Math.max(excluded, take);
+                    }
+                }
                 n++;
-                meta.runOne(e, nq, http, (status, batch) -> deliver(index, status, batch));
+                meta.runOne(e, eq, http, (status, batch) -> deliver(index, status, batch));
             }
             if (n == 0) {
                 pages.remove(index);
                 merged.remove(index);
                 nichePages.remove(index);
             } else {
-                log("search \"" + text + "\" on " + n + " engines");
+                log("search \"" + text + "\" on " + n + " engines" + (excluded > 0 ? ", excluding up to " + excluded + " sites" : ""));
             }
         }
         extraExpected += n;
@@ -1078,7 +1221,7 @@ public final class Job {
         return true;
     }
 
-    private static String bare(String host) {
+    static String bare(String host) {
         if (host == null) return "";
         return host.startsWith("www.") ? host.substring(4) : host;
     }
@@ -1269,6 +1412,7 @@ public final class Job {
         synchronized (this) {
             shown = out.size();
         }
+        for (Result r : out) shownDomains.add(domain(r.host));
         return out;
     }
 
@@ -1315,7 +1459,9 @@ public final class Job {
     private List<Result> web(double indie, Ranker.Rules rules) {
         List<List<Result>> bases = new ArrayList<>();
         boolean mainstreamLive = false;
+        Map<String, Integer> dug;
         synchronized (this) {
+            dug = dig == null ? null : dig.endorsed();
             for (int i = 0; i < pages.size(); i++) {
                 if (merged.get(i) == null) {
                     List<List<Hit>> one = new ArrayList<>();
@@ -1331,7 +1477,7 @@ public final class Job {
         List<Result> out = new ArrayList<>();
         Set<String> seen = new HashSet<>();
         for (List<Result> base : bases) {
-            List<Result> ranked = meta.ranker().rank(query, base, indie, rules, mainstreamLive);
+            List<Result> ranked = meta.ranker().rank(query, base, indie, rules, mainstreamLive, dug);
             if (base == bases.get(0)) {
                 String t = Ranker.lastTopic;
                 List<String> tw = Ranker.lastTopicWords;
@@ -1345,6 +1491,7 @@ public final class Job {
                 if (seen.add(Sites.key(r.url))) out.add(r);
             }
         }
+        if (tab == Tab.WEB) capSites(out, query.text);
         String link = tab == Tab.WEB ? Ops.link(query.text) : null;
         if (link != null) {
             String key = Sites.key(link);
@@ -1366,6 +1513,30 @@ public final class Job {
             out.add(0, own);
         }
         return out;
+    }
+
+    public static void capSites(List<Result> out, String text) {
+        String subject = Ranker.squash(Ranker.fold(text));
+        boolean tr = new Query(text).turkish();
+        Set<String> plain = new HashSet<>();
+        for (Result r : out) if (Ranker.langOf(r) == null) plain.add(Ranker.siteKey(r.host));
+        out.removeIf(r -> {
+            String lang = Ranker.langOf(r);
+            return lang != null && !(tr && lang.equals("tr")) && plain.contains(Ranker.siteKey(r.host));
+        });
+        Set<String> keys = new HashSet<>();
+        for (Result r : out) keys.add(Ranker.siteKey(r.host));
+        Map<String, Integer> count = new HashMap<>();
+        java.util.Iterator<Result> it = out.iterator();
+        while (it.hasNext()) {
+            Result r = it.next();
+            String k = Ranker.siteKey(r.host);
+            String b = Ranker.brandKey(r.title);
+            if (b != null && !b.equals(k) && keys.contains(b)) k = b;
+            String l = k.indexOf('.') < 0 ? k : k.substring(0, k.indexOf('.'));
+            if (l.length() >= 4 && subject.length() >= 4 && (subject.contains(l) || l.contains(subject))) continue;
+            if (count.merge(k, 1, Integer::sum) > MAX_PER_SITE) it.remove();
+        }
     }
 
     private static final java.util.regex.Pattern YT_PAGE = java.util.regex.Pattern.compile(

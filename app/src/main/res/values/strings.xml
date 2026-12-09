@@ -21,6 +21,7 @@
     <string name="site_safe">Connection is secure</string>
     <string name="site_unsafe">Connection is not secure</string>
     <string name="site_blocked">%1$d ads and trackers blocked on this page</string>
+    <string name="site_speed">Shown in %1$s s, loaded in %2$s s, %3$d requests</string>
     <string name="site_info">Site info</string>
     <string name="find_in_page">Find in page</string>
     <string name="find_prev">Previous match</string>

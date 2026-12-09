@@ -347,6 +347,7 @@ final class Scout extends Http {
         s.setGeolocationEnabled(false);
         s.setSafeBrowsingEnabled(false);
         s.setUseWideViewPort(true);
+        Privacy.harden(s);
         String site = key.indexOf('#') < 0 ? key : key.substring(0, key.indexOf('#'));
         if (!SAME_UA.contains(site)) s.setUserAgentString(desktopUa(s.getUserAgentString()));
         v.setWebViewClient(new WebViewClient() {
@@ -438,58 +439,6 @@ final class Scout extends Http {
                     .append(" serp=").append(d.select("li.serp-item").size())
                     .append(" scripts=").append(d.select("script").size()).append('\n')
                     .append("  text=").append(text.length() > 400 ? text.substring(0, 400) : text).append("\n\n");
-        }
-        return b.toString();
-    }
-
-    String save(String name, String text) {
-        if (android.os.Build.VERSION.SDK_INT < 29) return "save needs Android 10+\n";
-        android.content.ContentResolver cr = act.getContentResolver();
-        android.content.ContentValues cv = new android.content.ContentValues();
-        cv.put(android.provider.MediaStore.MediaColumns.DISPLAY_NAME, name);
-        cv.put(android.provider.MediaStore.MediaColumns.MIME_TYPE, "text/plain");
-        cv.put(android.provider.MediaStore.MediaColumns.RELATIVE_PATH, "Download/mojinga");
-        Uri out = cr.insert(android.provider.MediaStore.Downloads.EXTERNAL_CONTENT_URI, cv);
-        if (out == null) return "SAVE failed " + name + "\n";
-        try (java.io.OutputStream os = cr.openOutputStream(out)) {
-            os.write(text.getBytes(java.nio.charset.StandardCharsets.UTF_8));
-            return "SAVE " + name + "\n";
-        } catch (IOException e) {
-            return "SAVE failed " + name + " " + e.getMessage() + "\n";
-        }
-    }
-
-    String dump() {
-        if (android.os.Build.VERSION.SDK_INT < 29) return "dump needs Android 10+\n";
-        List<Map.Entry<String, String>> all;
-        synchronized (seen) {
-            all = new java.util.ArrayList<>(seen.entrySet());
-        }
-        StringBuilder b = new StringBuilder();
-        android.content.ContentResolver cr = act.getContentResolver();
-        String stamp = new java.text.SimpleDateFormat("HHmmss", java.util.Locale.ROOT).format(new java.util.Date());
-        int n = 0;
-        for (Map.Entry<String, String> e : all) {
-            String v = e.getValue();
-            int nl = v.indexOf('\n');
-            if (nl < 0) continue;
-            String host = Uri.parse(e.getKey()).getHost();
-            String name = "mj-" + stamp + "-" + (++n) + "-" + host + ".html";
-            android.content.ContentValues cv = new android.content.ContentValues();
-            cv.put(android.provider.MediaStore.MediaColumns.DISPLAY_NAME, name);
-            cv.put(android.provider.MediaStore.MediaColumns.MIME_TYPE, "text/html");
-            cv.put(android.provider.MediaStore.MediaColumns.RELATIVE_PATH, "Download/mojinga");
-            Uri out = cr.insert(android.provider.MediaStore.Downloads.EXTERNAL_CONTENT_URI, cv);
-            if (out == null) {
-                b.append("DUMP failed ").append(name).append('\n');
-                continue;
-            }
-            try (java.io.OutputStream os = cr.openOutputStream(out)) {
-                os.write(("<!-- " + v.substring(0, nl) + " -->\n" + v.substring(nl + 1)).getBytes(java.nio.charset.StandardCharsets.UTF_8));
-                b.append("DUMP ").append(name).append('\n');
-            } catch (IOException ex) {
-                b.append("DUMP failed ").append(name).append(' ').append(ex.getMessage()).append('\n');
-            }
         }
         return b.toString();
     }

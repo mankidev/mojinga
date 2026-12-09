@@ -7,14 +7,16 @@ Mojinga bundles or builds on the following third-party work.
 Java libraries (app/libs/)
 - jsoup 1.22.2 - MIT - https://jsoup.org
 - nanojson - MIT or Apache-2.0 - https://github.com/mmastrac/nanojson
+- androidx.webkit 1.12.1 - Apache-2.0 - https://developer.android.com/jetpack/androidx/releases/webkit
 
 Scripts (app/src/main/assets/)
 - autoconsent 18.16.0 by DuckDuckGo - MPL-2.0 - https://github.com/duckduckgo/autoconsent
   The minified file is assets/autoconsent.js, its license is assets/licenses/autoconsent-MPL-2.0.txt.
 
 Lists (app/src/main/assets/)
-- assets/block/ads.txt and assets/block/trackers.txt are domain rules taken from EasyList
-  and EasyPrivacy - GPL-3.0-or-later or CC BY-SA 3.0 - https://easylist.to
+- assets/block/network.txt, cosmetic.txt and scriptlets.txt are compiled by tools/blocklists.py from
+  EasyList and EasyPrivacy - GPL-3.0-or-later or CC BY-SA 3.0 - https://easylist.to
+  and uBlock Origin filter lists (uAssets) - GPL-3.0 - https://github.com/uBlockOrigin/uAssets
 - assets/adult_sites.txt is the overlap of the Tranco top sites list (https://tranco-list.eu)
   and the adult category of the UT1 blacklists, Universite Toulouse Capitole
   (https://dsi.ut-capitole.fr/blacklists/) - CC BY-SA 4.0. The file is shared under the same license.

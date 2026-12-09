@@ -20,6 +20,7 @@
     <string name="site_safe">Bağlantı güvenli</string>
     <string name="site_unsafe">Bağlantı güvenli değil</string>
     <string name="site_blocked">Bu sayfada %1$d reklam ve izleyici engellendi</string>
+    <string name="site_speed">%1$s sn\'de göründü, %2$s sn\'de yüklendi, %3$d istek</string>
     <string name="site_info">Site bilgisi</string>
     <string name="find_in_page">Sayfada bul</string>
     <string name="find_prev">Önceki eşleşme</string>

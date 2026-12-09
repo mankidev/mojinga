@@ -20,6 +20,7 @@
     <string name="site_safe">Verbindung ist sicher</string>
     <string name="site_unsafe">Verbindung ist nicht sicher</string>
     <string name="site_blocked">%1$d Werbungen und Tracker auf dieser Seite blockiert</string>
+    <string name="site_speed">Angezeigt nach %1$s s, geladen nach %2$s s, %3$d Anfragen</string>
     <string name="site_info">Website-Info</string>
     <string name="find_in_page">Auf Seite suchen</string>
     <string name="find_prev">Vorheriger Treffer</string>

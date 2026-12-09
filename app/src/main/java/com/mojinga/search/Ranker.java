@@ -16,32 +16,44 @@ import java.util.Set;
 public final class Ranker {
     private static final double POSITION_DAMP = 8;
     private static final int PER_HOST = 2;
+    private static final int MAX_LIFT = 4;
     private static final java.util.regex.Pattern DEAD = java.util.regex.Pattern.compile(
             "(?i)(page not found|404 not found|^404\\b|sayfa bulunamad|bulunamadı \\| 404|お探しのページは見つかりませんでした|ページが見つかりません)");
-    private static final Set<String> ADULT_QUERY = Set.of("porn", "porno", "porns", "xxx", "sex", "nsfw", "hentai", "nude",
-            "nudes", "naked", "fuck", "fucking", "erotic", "erotica", "fetish", "seks", "sikis", "pornosu", "pornolari");
-    private static final java.util.regex.Pattern ADULT_SIGN = java.util.regex.Pattern.compile(
-            "porn|xxx|sex|nsfw|hentai|nude|naked|fuck|erotic|fetish|milf|onlyfans|boob|tits|pussy|cock|dick|cum|horny|slut"
-            + "|bdsm|kink|escort|18\\+|adult|nackt|sikis|seks|rule34|r34|jav|doujin|ecchi|lewd|camgirl|stripchat|chaturbate");
-    private static final java.util.regex.Pattern ADULT_TITLE = java.util.regex.Pattern.compile(
-            "\\b(porn\\w*|hentai|xxx|nsfw|onlyfans|rule34|pornhwa|sex)\\b");
-    private static volatile Set<String> adultSites = java.util.Collections.emptySet();
+    private static final Set<String> LANG_SUB = Set.of("de", "fr", "es", "it", "nl", "pt", "ru", "pl", "id", "el", "ja", "ko",
+            "zh", "ar", "cs", "sv", "da", "fi", "no", "nb", "hu", "ro", "uk", "vi", "th", "he", "fa", "hi", "ms", "bg", "sk", "hr",
+            "sr", "sl", "lt", "lv", "et", "tr");
+    private static final Set<String> PATH_LANG_SKIP = Set.of("id", "no", "hi", "ms", "et", "th", "he", "uk", "hr", "it");
+    private static final java.util.regex.Pattern LANG_PATH = java.util.regex.Pattern.compile("^https?://[^/]+/([a-z]{2})(?:[-_][a-z]{2})?/");
+    private static final java.util.regex.Pattern URL_TITLE = java.util.regex.Pattern.compile("^(https?://|www\\.)\\S+$");
+    private static final java.util.regex.Pattern ADULT_OFF = java.util.regex.Pattern.compile(
+            "addict|therap|counsel|recover|treat|rehab|nofap|compulsive|problematic|clinic|psycholog|psychiatr");
+    private static final java.util.regex.Pattern MIRROR = java.util.regex.Pattern.compile("^xh[a-z0-9]*$");
+    private static final String MIRROR_KEY = "xh.mirror";
+    private static final Set<String> ADULT_SPAM_HOSTS = Set.of("telegra.ph", "graph.org");
+    private static volatile Lex.Hashes adultSites = new Lex.Hashes(new long[0]);
 
     public static void loadAdultSites(java.io.InputStream in) throws java.io.IOException {
-        Set<String> out = new java.util.HashSet<>();
-        try (java.io.BufferedReader r = new java.io.BufferedReader(new java.io.InputStreamReader(in, java.nio.charset.StandardCharsets.UTF_8))) {
-            for (String line; (line = r.readLine()) != null; ) {
-                line = line.trim();
-                if (!line.isEmpty()) out.add(line);
+        long[] out = new long[1024];
+        int n = 0;
+        try (java.io.DataInputStream d = new java.io.DataInputStream(new java.io.BufferedInputStream(in))) {
+            while (true) {
+                long v;
+                try {
+                    v = d.readLong();
+                } catch (java.io.EOFException end) {
+                    break;
+                }
+                if (n == out.length) out = java.util.Arrays.copyOf(out, n * 2);
+                out[n++] = v;
             }
         }
-        adultSites = out;
+        adultSites = new Lex.Hashes(java.util.Arrays.copyOf(out, n));
     }
 
     static boolean adultSite(String host) {
         if (host == null) return false;
         String h = host.toLowerCase(java.util.Locale.ROOT);
-        Set<String> set = adultSites;
+        Lex.Hashes set = adultSites;
         while (true) {
             if (set.contains(h)) return true;
             int dot = h.indexOf('.');
@@ -59,7 +71,9 @@ public final class Ranker {
             "read", "more", "followers", "following", "follower", "photos", "videos", "views", "subscribers", "posts", "reels",
             "takipci", "takip", "abone", "goruntulenme", "gonderi", "profile", "profil", "channel", "kanal",
             "discover", "friends", "likes", "comments", "instagram", "twitch", "youtube", "facebook", "twitter", "tiktok",
-            "reddit", "steam", "threads", "linkedin", "pinterest");
+            "reddit", "steam", "threads", "linkedin", "pinterest", "about", "available", "database", "here", "there", "these",
+            "those", "have", "than", "into", "over", "just", "only", "also", "some", "such", "when", "where", "which", "them",
+            "they", "were", "been", "each", "week", "month", "year", "today");
     private static final int TOPIC_WORDS = 8;
 
     public static volatile String lastTopic;
@@ -128,6 +142,10 @@ public final class Ranker {
     }
 
     public List<Result> rank(Query q, List<Result> results, double indie, Rules rules, boolean mainstreamLive) {
+        return rank(q, results, indie, rules, mainstreamLive, null);
+    }
+
+    public List<Result> rank(Query q, List<Result> results, double indie, Rules rules, boolean mainstreamLive, Map<String, Integer> dug) {
         double s = Math.max(0, Math.min(1, indie));
         Ops ops = Ops.parse(q.text);
         List<String> texts = new ArrayList<>();
@@ -137,15 +155,23 @@ public final class Ranker {
         List<Result> pool = new ArrayList<>();
         List<Double> rules0 = new ArrayList<>();
         boolean adultQuery = false;
-        for (String t : terms) if (ADULT_QUERY.contains(t)) adultQuery = true;
+        List<String> topicTerms = new ArrayList<>();
+        boolean genre = false;
+        for (String t : terms) {
+            if (LexData.QUERY.has(t)) adultQuery = true;
+            else topicTerms.add(t);
+            if (LexData.GENRE_KEY.has(t)) genre = true;
+        }
         for (Result r : results) {
             double rule = rules == null ? 1 : rules.factor(r.host);
             if (rule <= 0) continue;
             double cover = coverage(r, terms);
             if (!r.found.containsKey(com.mojinga.engine.SmallWeb.ID) && (cover == 0 || terms.size() >= 2 && cover < 0.34)) continue;
             if (!ops.accepts(r.title, r.snippet, r.url, r.host)) continue;
-            if (farm(r) || DEAD.matcher(r.title).find()) continue;
-            if (adultQuery && !adultSite(r.host) && !ADULT_SIGN.matcher(fold(r.title + " " + r.snippet + " " + r.url)).find()) continue;
+            if (farm(r) || DEAD.matcher(r.title).find() || URL_TITLE.matcher(r.title.trim()).find()) continue;
+            if (adultQuery && !adultSite(r.host) && !LexData.SIGN.find(fold(r.title + " " + r.snippet + " " + r.url))) continue;
+            if (adultQuery && !topicTerms.isEmpty() && coverage(r, topicTerms) == 0) continue;
+            if (genre && !genreOk(r)) continue;
             pool.add(r);
             rules0.add(rule);
         }
@@ -160,6 +186,7 @@ public final class Ranker {
             Result r = pool.get(i);
             double rel = relevance(r, terms, idf, whole);
             r.score = score(r, rel, s, mainstreamLive) * rules0.get(i);
+            if (adultQuery) r.score *= Fit.factor(Fit.of(topicTerms, r.url));
             kept.add(r);
         }
         List<String> topicWords = topic(kept, terms);
@@ -178,11 +205,33 @@ public final class Ranker {
             }
         }
         if (s >= 0.95) kept.removeIf(r -> r.kind == Sites.Kind.SEO || r.kind == Sites.Kind.PLATFORM);
+        Map<Result, Integer> lifts = new HashMap<>();
+        Set<Result> seenBefore = new HashSet<>();
+        Set<Result> suspects = new HashSet<>();
+        Taste taste = Taste.active;
+        boolean tasted = taste != null && !taste.empty() || dug != null && !dug.isEmpty();
+        {
+            long now = System.currentTimeMillis();
+            for (Result r : kept) {
+                if (!adultQuery && !adultLooking(r)) continue;
+                if (suspect(r.host)) suspects.add(r);
+                if (!tasted) continue;
+                int l = taste == null ? 0 : taste.lift(r, now);
+                Integer d = dug == null ? null : dug.get(Outlinks.root(r.host));
+                if (d != null) l += Math.min(d + 1, 3);
+                l = Math.min(l, MAX_LIFT);
+                if (l != 0) lifts.put(r, l);
+                if (taste != null && taste.seen(r.host, now)) seenBefore.add(r);
+            }
+        }
         kept.sort((a, b) -> {
             double ra = ruleOf(rules, a), rb = ruleOf(rules, b);
             int ga = ra > 1 ? 0 : ra < 1 ? 2 : 1, gb = rb > 1 ? 0 : rb < 1 ? 2 : 1;
             if (ga != gb) return Integer.compare(ga, gb);
-            return Long.compare(slot(a), slot(b));
+            int ta = suspects.contains(a) ? 2 : seenBefore.contains(a) ? 1 : 0;
+            int tb = suspects.contains(b) ? 2 : seenBefore.contains(b) ? 1 : 0;
+            if (ta != tb) return Integer.compare(ta, tb);
+            return Long.compare(slot(a) - 64L * lifts.getOrDefault(a, 0), slot(b) - 64L * lifts.getOrDefault(b, 0));
         });
         List<Result> strong = new ArrayList<>();
         List<Result> weak = new ArrayList<>();
@@ -190,15 +239,50 @@ public final class Ranker {
         int adultCount = 0;
         for (Result r : kept) if (adultLooking(r)) adultCount++;
         boolean adultContext = adultQuery || adultCount * 4 >= kept.size();
+        if (adultContext) kept.removeIf(r -> !adultSite(r.host) && ADULT_OFF.matcher(fold(r.title + " " + r.snippet)).find());
+        if ((adultQuery || adultCount * 2 >= kept.size()) && terms.size() >= 2) {
+            kept.removeIf(r -> coverage(r, terms) < 1 && !adultSite(r.host)
+                    && !LexData.SIGN.find(fold(r.title + " " + r.snippet + " " + r.url)));
+        }
+        Set<String> titled = new HashSet<>();
+        java.util.function.Predicate<String> bad = danger;
         for (Result r : kept) {
+            if (bad != null && r.host != null && bad.test(r.host)) continue;
             if (foreign(r, mainLang) && r.found.size() < 2) continue;
-            boolean offLang = !trQuery && Lang.detect(r.title + " " + r.snippet).equals("tr");
+            if (adultContext && r.host != null && ADULT_SPAM_HOSTS.contains(r.host.replaceFirst("^www\\.", ""))) continue;
+            if (adultContext && (borrowed(r) || !titled.add(siteKey(r.host) + "\n" + squash(fold(r.title))))) continue;
+            String sub = langOf(r);
+            boolean offLang = !trQuery && (sub != null || Lang.detect(r.title + " " + r.snippet).equals("tr"))
+                    || trQuery && sub != null && !sub.equals("tr");
             boolean offAdult = !adultContext && adultLooking(r);
             (weakOnly(r) && !titled(r, terms) || foreign(r, mainLang) || offLang || offAdult ? weak : strong).add(r);
         }
         List<Result> out = spread(strong, squash(fold(whole)));
         out.addAll(weak);
         return out;
+    }
+
+    static boolean adultSet(String query, List<Result> results) {
+        if (adultWords(query)) return true;
+        int n = 0, adult = 0;
+        for (Result r : results) {
+            if (n++ >= 20) break;
+            if (adultLooking(r)) adult++;
+        }
+        return n >= 4 && adult * 2 >= n;
+    }
+
+    static boolean adultQueryWord(String t) {
+        return LexData.QUERY.has(t);
+    }
+
+    private static boolean genreOk(Result r) {
+        return Lex.any(fold(r.title + " " + r.snippet + " " + r.url), LexData.GENRE, LexData.GENRE_SHORT);
+    }
+
+    public static boolean adultWords(String text) {
+        for (String t : terms(text)) if (LexData.QUERY.has(t)) return true;
+        return false;
     }
 
     private static double relevance(Result r, List<String> terms, Map<String, Double> idf, String whole) {
@@ -355,6 +439,44 @@ public final class Ranker {
         return engine;
     }
 
+    private static final java.util.regex.Pattern SIGNATURE = java.util.regex.Pattern.compile("(?:\\s[|\\-–—@·:]\\s*|\\son\\s|\\sat\\s)([^|\\-–—@·:]*)$");
+    private static final java.util.regex.Pattern BRAND = java.util.regex.Pattern.compile(
+            "\\b([a-z0-9][a-z0-9-]{2,})\\.(com|net|org|xxx|tv|porn|sex|info|cc|me|co|club|pro|online|top|vip|fun|xyz|to|io)\\b");
+
+    public static volatile java.util.function.Predicate<String> danger;
+    private static final java.util.regex.Pattern SHADY_TLD = java.util.regex.Pattern.compile(
+            "\\.(info|xyz|top|icu|buzz|click|cfd|sbs|rest|lol|monster|quest|bond|cyou|life|live|fun|site|online|space|website|pw|tk|ml|ga|cf|gq|su)$");
+
+    static boolean suspect(String host) {
+        if (host == null) return false;
+        String h = host.toLowerCase(Locale.ROOT).replaceFirst("^(www|m)\\.", "");
+        if (adultSite(h)) return false;
+        if (h.matches("\\d+\\.\\d+\\.\\d+\\.\\d+") || SHADY_TLD.matcher(h).find()) return true;
+        if (h.split("\\.").length >= 4) return true;
+        String l = label(h);
+        int digits = 0;
+        for (int i = 0; i < l.length(); i++) if (Character.isDigit(l.charAt(i))) digits++;
+        if (l.length() <= 3 && digits > 0) return true;
+        if (l.length() >= 6 && digits * 3 >= l.length()) return true;
+        return l.split("-").length >= 4;
+    }
+
+    static boolean borrowed(Result r) {
+        if (r.title == null || r.host == null) return false;
+        java.util.regex.Matcher sig = SIGNATURE.matcher(r.title.toLowerCase(Locale.ROOT).trim());
+        if (!sig.find()) return false;
+        java.util.regex.Matcher m = BRAND.matcher(sig.group(1));
+        String own = squash(fold(label(r.host)));
+        String root = Outlinks.root(r.host);
+        boolean other = false;
+        while (m.find()) {
+            String brand = squash(m.group(1));
+            if (Outlinks.root(m.group(0)).equals(root) || own.contains(brand) || brand.contains(own)) return false;
+            other = true;
+        }
+        return other;
+    }
+
     static String label(String host) {
         String[] p = host.split("\\.");
         int n = p.length;
@@ -376,8 +498,50 @@ public final class Ranker {
         }
     }
 
+    static String langOf(Result r) {
+        String sub = langSub(r.host);
+        if (sub != null || r.url == null) return sub;
+        java.util.regex.Matcher m = LANG_PATH.matcher(r.url.toLowerCase(java.util.Locale.ROOT));
+        if (!m.find() || PATH_LANG_SKIP.contains(m.group(1)) || !LANG_SUB.contains(m.group(1))) return null;
+        return m.group(1);
+    }
+
+    public static String siteKey(String host) {
+        if (host == null) return "";
+        String h = host.toLowerCase(java.util.Locale.ROOT).replaceFirst("^(www\\d*|m)\\.", "");
+        String[] p = h.split("\\.");
+        if (p.length >= 3 && p[0].length() == 2) {
+            h = h.substring(3);
+            p = h.split("\\.");
+        }
+        int n = p.length;
+        boolean second = n >= 3 && p[n - 1].length() == 2 && p[n - 2].matches("co|com|net|org|gov|edu|ac|gen|web|bel|biz|info|tv");
+        if (n < 2 || n > (second ? 3 : 2)) return h;
+        String l = label(h);
+        if (MIRROR.matcher(l).matches()) return MIRROR_KEY;
+        String bare = l.replaceFirst("\\d+$", "");
+        if (bare.length() < 4) bare = l;
+        return bare.length() >= 5 ? bare : h;
+    }
+
+    public static String brandKey(String title) {
+        if (title == null) return null;
+        String t = title.trim();
+        int cut = Math.max(t.lastIndexOf(" | "), t.lastIndexOf(" - "));
+        if (cut < 0) return null;
+        String b = squash(fold(t.substring(cut + 3))).replaceFirst("(com|net|org)$", "");
+        return b.length() >= 4 && b.length() <= 20 && b.matches("[a-z0-9]+") ? b : null;
+    }
+
+    static String langSub(String host) {
+        if (host == null) return null;
+        String[] p = host.toLowerCase(java.util.Locale.ROOT).split("\\.");
+        if (p.length < 3 || !LANG_SUB.contains(p[0])) return null;
+        return p[0];
+    }
+
     private static boolean adultLooking(Result r) {
-        return adultSite(r.host) || ADULT_TITLE.matcher(fold(r.title)).find();
+        return adultSite(r.host) || Lex.any(fold(r.title), LexData.TITLE_HEAD, LexData.TITLE);
     }
 
     private static String mainLang(List<Result> kept) {
@@ -533,7 +697,7 @@ public final class Ranker {
 
     private static List<Result> spread(List<Result> sorted, String subject) {
         Map<String, List<Result>> byHost = new LinkedHashMap<>();
-        for (Result r : sorted) byHost.computeIfAbsent(r.host == null ? "" : r.host.replaceFirst("^www\\.", ""), k -> new ArrayList<>()).add(r);
+        for (Result r : sorted) byHost.computeIfAbsent(siteKey(r.host), k -> new ArrayList<>()).add(r);
         Set<Result> top = new HashSet<>();
         Set<Result> late = new HashSet<>();
         for (Map.Entry<String, List<Result>> e : byHost.entrySet()) {
@@ -559,6 +723,7 @@ public final class Ranker {
     }
 
     private static boolean about(String host, String subject) {
+        if (host.equals(MIRROR_KEY)) return subject.length() >= 4 && (LexData.BRAND.find(subject) || LexData.BRAND_PART.has(subject));
         int dot = host.indexOf('.');
         String label = squash(fold(dot < 0 ? host : host.substring(0, dot)));
         if (label.length() < 4 || subject.length() < 4) return false;
