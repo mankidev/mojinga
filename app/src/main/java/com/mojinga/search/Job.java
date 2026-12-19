@@ -26,6 +26,8 @@ public final class Job {
     private static final long READY_MS = 4000;
     private static final int FREEZE_WEB = 6;
     private static final long EARLY_SHOW_MS = 700;
+    private static final long ANY_SHOW_MS = 900;
+    private static final int ANY_SHOW_HITS = 8;
     private static final long CACHED_MS = 60;
     private static final Set<String> FAST = Set.of("bing", "ddg", "mwmbl");
     private int fastExpected;
@@ -255,6 +257,16 @@ public final class Job {
     }
 
     private synchronized void deliver(int index, Meta.Status status, List<Hit> batch) {
+        if (Trace.on()) {
+            Trace.log("engine " + status.engine + " tab=" + tab + " part=" + index + " n=" + status.count + " ms=" + status.ms
+                    + (status.error != null ? " error=" + status.error : "") + (status.blocked ? " BLOCKED" : "") + " q=\"" + query.text + "\"");
+            if (batch != null) {
+                for (Hit h : batch) {
+                    Trace.log("raw " + h.engine + " " + h.position + " | " + h.url + " | " + h.title
+                            + (h.media != null && !h.media.startsWith("data:") ? " | media " + (h.media.length() > 160 ? h.media.substring(0, 160) : h.media) : ""));
+                }
+            }
+        }
         if (status.blocked) blockedEngines.add(status.engine);
         java.util.function.Consumer<List<Hit>> seen = onHits;
         if (seen != null && batch != null && !batch.isEmpty() && tab.vertical() == Engine.Vertical.WEB) seen.accept(batch);
@@ -391,7 +403,7 @@ public final class Job {
         String name = Ranker.squash(String.join("", terms));
         List<String> out = new ArrayList<>();
         for (String r : Engine.related(query.text)) {
-            if (!r.equalsIgnoreCase(query.text) && mentionsAll(r, terms) && !out.contains(r)) out.add(r);
+            if (!r.equalsIgnoreCase(query.text) && !junkQuery(r) && mentionsAll(r, terms) && !out.contains(r)) out.add(r);
         }
         if (out.size() >= 3) return out.size() > MAX_RELATED ? new ArrayList<>(out.subList(0, MAX_RELATED)) : out;
         for (String r : keywordQueries()) if (!out.contains(r)) out.add(r);
@@ -423,9 +435,9 @@ public final class Job {
     private static final int NICHE_PER_PAGE = 6;
     private static final int MAX_NICHES = 14;
     private static final long NICHE_WAIT_MS = 7000;
-    private static final int NICHE_BYTES = 1_500_000;
+    private static final int NICHE_BYTES = 500_000;
     private static final int SAVER_NICHE_PAGES = 2;
-    private static final int SAVER_NICHE_BYTES = 600_000;
+    private static final int SAVER_NICHE_BYTES = 250_000;
     private boolean nichesStarted;
     private boolean nichesDone;
     private final Map<String, String> phraseTagShown = new HashMap<>();
@@ -481,6 +493,7 @@ public final class Job {
         Set<String> hosts = new HashSet<>();
         for (String k : keys) {
             String u = urlOf.get(k);
+            if (Sites.heavy(Sites.host(u))) continue;
             if (urls.size() < NICHE_CANDIDATES && hosts.add(bare(Sites.host(u)))) urls.add(u);
         }
         if (urls.isEmpty()) {
@@ -884,8 +897,15 @@ public final class Job {
         return added ? q.toString() : null;
     }
 
+    private static final java.util.regex.Pattern JUNK_QUERY = java.util.regex.Pattern.compile(
+            "[/\\\\\u2026\u203a\u00bb<>{}=_@|]|\\.\\.\\.|https?:|www\\.|\\p{L}{26,}");
+
+    static boolean junkQuery(String q) {
+        return JUNK_QUERY.matcher(q).find();
+    }
+
     private void addQuery(List<String> out, String q) {
-        if (q == null) return;
+        if (q == null || junkQuery(q)) return;
         Set<String> mine = wordSet(q);
         Set<String> self = wordSet(query.text);
         if (mine.isEmpty() || mine.equals(self)) return;
@@ -1262,6 +1282,35 @@ public final class Job {
         return ex;
     }
 
+    static final String VIDEO_COVERS = "googlevid";
+
+    public void attachVideoCovers() {
+        if (tab != Tab.IMAGES) return;
+        Engine engine = null;
+        for (Engine e : meta.runnable(query, Engine.Vertical.VIDEOS)) if (e.id.equals(VIDEO_COVERS)) engine = e;
+        if (engine == null) return;
+        Engine run = engine;
+        synchronized (this) {
+            expected++;
+        }
+        Thread t = new Thread(() -> {
+            long t0 = System.nanoTime();
+            List<Hit> hits = new ArrayList<>();
+            String error = null;
+            try {
+                for (Hit h : run.search(query, http)) {
+                    if (h.go != null || h.thumb == null) continue;
+                    hits.add(new Hit(VIDEO_COVERS, hits.size(), h.url, h.title, null, null, h.thumb, h.thumb, h.duration, null));
+                }
+            } catch (java.io.IOException | RuntimeException e) {
+                error = e.getClass().getSimpleName() + ": " + e.getMessage();
+            }
+            deliver(0, new Meta.Status(VIDEO_COVERS, hits.size(), (System.nanoTime() - t0) / 1_000_000, error, false), hits);
+        }, "mojinga-videocovers");
+        t.setDaemon(true);
+        t.start();
+    }
+
     public void attachSites(Job web) {
         attachSites(() -> web, false);
     }
@@ -1271,11 +1320,14 @@ public final class Job {
         int own;
         synchronized (this) {
             own = expected;
-            expected++;
+            expected += 2;
         }
         Thread t = new Thread(() -> {
             long t0 = System.nanoTime();
             List<Hit> hits = new ArrayList<>();
+            Set<String> sent = new HashSet<>();
+            boolean[] early = {false};
+            int[] firstCount = {0};
             try {
                 if (afterOwn) {
                     long until = System.currentTimeMillis() + 8000;
@@ -1290,12 +1342,20 @@ public final class Job {
                     web.await(v, 400);
                     v = web.version();
                 }
-                hits = SiteMedia.collect(web.ranked(0.5), http, tab == Tab.VIDEOS, Ops.parse(query.text).terms);
+                hits = SiteMedia.collect(web.ranked(0.5), http, tab == Tab.VIDEOS, Ops.parse(query.text).terms, first -> {
+                    for (Hit h : first) sent.add(h.media != null ? h.media : h.thumb);
+                    early[0] = true;
+                    firstCount[0] = first.size();
+                    deliver(0, new Meta.Status(SiteMedia.ID, first.size(), (System.nanoTime() - t0) / 1_000_000, null, false), first);
+                });
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
             } catch (RuntimeException ignored) {
             }
-            deliver(0, new Meta.Status(SiteMedia.ID, hits.size(), (System.nanoTime() - t0) / 1_000_000, null, false), hits);
+            List<Hit> rest = new ArrayList<>();
+            for (Hit h : hits) if (!sent.contains(h.media != null ? h.media : h.thumb)) rest.add(h.at(firstCount[0] + rest.size()));
+            if (!early[0]) deliver(0, new Meta.Status(SiteMedia.ID, 0, (System.nanoTime() - t0) / 1_000_000, null, false), new ArrayList<>());
+            deliver(0, new Meta.Status(SiteMedia.ID, rest.size(), (System.nanoTime() - t0) / 1_000_000, null, false), rest);
         }, "mojinga-sites");
         t.setDaemon(true);
         t.start();
@@ -1306,7 +1366,8 @@ public final class Job {
         for (Meta.Status st : statuses) {
             if (st.engine.equals(engineId) && st.blocked) blocked = true;
         }
-        if (!blocked) return false;
+        if (!blocked && !meta.blockedRest(engineId)) return false;
+        meta.wake(engineId);
         statuses.removeIf(st -> st.engine.equals(engineId));
         List<Query> qs = new ArrayList<>();
         qs.add(query);
@@ -1328,9 +1389,10 @@ public final class Job {
             boolean other = statuses.stream().anyMatch(st -> st.engine.equals("bingimg") && st.count > 0);
             return age >= (other ? IMAGES_GOOGLE_WAIT_MS : 9000);
         }
-        int main = 0, fast = 0;
+        int main = 0, fast = 0, any = 0;
         boolean cached = false;
         for (Meta.Status st : statuses) {
+            any += st.count;
             if (MAINSTREAM.contains(st.engine) && st.count > 0) {
                 main++;
                 if (st.ms < CACHED_MS) cached = true;
@@ -1339,6 +1401,7 @@ public final class Job {
         }
         if (cached || main >= 2 || main >= 1 && fastExpected > 0 && fast >= fastExpected) return true;
         if (main >= 1 && age >= EARLY_SHOW_MS) return true;
+        if (any >= ANY_SHOW_HITS && age >= ANY_SHOW_MS) return true;
         return age >= SETTLE_MIN_MS && statuses.size() * 10 >= expected * 6;
     }
 
@@ -1386,6 +1449,15 @@ public final class Job {
         return done() || settled() && System.currentTimeMillis() - pageStarted >= READY_MS;
     }
 
+    public synchronized void pause(long ms) throws InterruptedException {
+        long end = System.currentTimeMillis() + ms;
+        while (!done()) {
+            long left = end - System.currentTimeMillis();
+            if (left <= 0) return;
+            wait(left);
+        }
+    }
+
     public synchronized void await(int seen, long ms) throws InterruptedException {
         long end = System.currentTimeMillis() + ms;
         boolean wasSettled = settled();
@@ -1407,8 +1479,44 @@ public final class Job {
     }
 
     public List<Result> ranked(double indie, Ranker.Rules rules) {
+        return ranked(indie, rules, 0);
+    }
+
+    private static final long RANK_CACHE_MS = 2000;
+    private String rankKey;
+    private List<Result> rankCache;
+    private long rankAt;
+    public volatile long lastRankMs = -1;
+
+    private List<Result> webCached(double indie, Ranker.Rules rules, int rulesRev) {
+        String key;
+        long now = System.currentTimeMillis();
+        synchronized (this) {
+            key = version + "/" + indie + "/" + rulesRev + "/" + (rules == null) + "/"
+                    + (dig == null ? -1 : System.identityHashCode(dig.endorsed()));
+            if (key.equals(rankKey) && now - rankAt < RANK_CACHE_MS) return new ArrayList<>(rankCache);
+        }
+        long t0 = System.nanoTime();
+        List<Result> fresh = web(indie, rules);
+        lastRankMs = (System.nanoTime() - t0) / 1_000_000;
+        synchronized (this) {
+            rankKey = key;
+            rankCache = fresh;
+            rankAt = now;
+        }
+        return new ArrayList<>(fresh);
+    }
+
+    private volatile long rankedAt;
+
+    public long rankedAt() {
+        return rankedAt;
+    }
+
+    public List<Result> ranked(double indie, Ranker.Rules rules, int rulesRev) {
         boolean media = tab.vertical() != Engine.Vertical.WEB;
-        List<Result> out = hold(media ? media(rules) : web(indie, rules), media ? FREEZE_MEDIA : FREEZE_WEB);
+        List<Result> out = hold(media ? media(rules) : webCached(indie, rules, rulesRev), media ? FREEZE_MEDIA : FREEZE_WEB);
+        rankedAt = System.currentTimeMillis();
         synchronized (this) {
             shown = out.size();
         }
@@ -1491,6 +1599,7 @@ public final class Job {
                 if (seen.add(Sites.key(r.url))) out.add(r);
             }
         }
+        dropShadows(out);
         if (tab == Tab.WEB) capSites(out, query.text);
         String link = tab == Tab.WEB ? Ops.link(query.text) : null;
         if (link != null) {
@@ -1515,6 +1624,42 @@ public final class Job {
         return out;
     }
 
+    static void dropShadows(List<Result> out) {
+        Map<String, List<Result>> real = new HashMap<>();
+        for (Result r : out) {
+            if (r.go == null && r.url != null && !r.url.contains("#mjg-")) real.computeIfAbsent(Ranker.siteKey(r.host), k -> new ArrayList<>()).add(r);
+        }
+        out.removeIf(r -> {
+            if (r.go == null || r.url == null) return false;
+            List<Result> same = real.get(Ranker.siteKey(r.host));
+            if (same == null) return false;
+            String base = bareUrl(r.url);
+            String t = titleKey(r.title);
+            for (Result o : same) {
+                if (base.equals(bareUrl(o.url))) return true;
+                if (t.length() >= 6 && t.equals(titleKey(o.title))) return true;
+            }
+            return false;
+        });
+    }
+
+    private static String bareUrl(String url) {
+        return url.toLowerCase(java.util.Locale.ROOT).replaceFirst("#.*$", "").replaceFirst("^https?://(www\\.|m\\.)?", "")
+                .replaceFirst("/+$", "");
+    }
+
+    private static String titleKey(String title) {
+        if (title == null) return "";
+        String t = Ranker.fold(title).split("\\s+[|\u2013\u2014\u00b7-]\\s+")[0];
+        return t.replaceAll("[^\\p{L}\\p{N}]+", " ").trim();
+    }
+
+    private static String withoutLang(String url) {
+        String u = url.toLowerCase(java.util.Locale.ROOT).replaceFirst("^https?://(www\\.)?", "")
+                .replaceFirst("^([^/]+)/[a-z]{2}(?:[-_][a-z]{2})?(?=/|$|[?#])", "$1");
+        return u.replaceFirst("/+(?=$|[?#])", "");
+    }
+
     public static void capSites(List<Result> out, String text) {
         String subject = Ranker.squash(Ranker.fold(text));
         boolean tr = new Query(text).turkish();
@@ -1524,6 +1669,11 @@ public final class Job {
             String lang = Ranker.langOf(r);
             return lang != null && !(tr && lang.equals("tr")) && plain.contains(Ranker.siteKey(r.host));
         });
+        if (tr) {
+            Set<String> local = new HashSet<>();
+            for (Result r : out) if ("tr".equals(Ranker.langOf(r))) local.add(withoutLang(r.url));
+            out.removeIf(r -> Ranker.langOf(r) == null && local.contains(withoutLang(r.url)));
+        }
         Set<String> keys = new HashSet<>();
         for (Result r : out) keys.add(Ranker.siteKey(r.host));
         Map<String, Integer> count = new HashMap<>();
@@ -1560,14 +1710,22 @@ public final class Job {
         }
         List<Result> out = new ArrayList<>();
         Set<String> seen = new HashSet<>();
+        Map<String, Integer> perPage = new HashMap<>();
+        List<String> drops = new ArrayList<>();
+        List<Hit> later = new ArrayList<>();
         boolean similar = tab == Tab.SIMILAR;
         Ops ops = Ops.parse(similar ? "" : query.text);
         List<String> texts = new ArrayList<>();
         for (List<Hit> page : snapshot) for (Hit h : page) texts.add(h.title + " " + h.url);
         List<String> terms = Ranker.correct(ops.terms, texts);
         Map<String, int[]> tally = new HashMap<>();
+        List<Hit> covers = new ArrayList<>();
         for (List<Hit> page : snapshot) {
             for (Hit h : page) {
+                if (tab == Tab.IMAGES && h.engine.equals(VIDEO_COVERS)) {
+                    covers.add(h);
+                    continue;
+                }
                 int[] t = tally.computeIfAbsent(h.engine, k -> new int[2]);
                 t[1]++;
                 if (matches(h, terms)) t[0]++;
@@ -1601,6 +1759,16 @@ public final class Job {
                 else if (weak != null && WEAK_MEDIA.contains(h.engine)) weak.add(h);
             }
             for (List<Hit> l : byEngine.values()) l.sort((a, b) -> Integer.compare(a.position, b.position));
+            for (List<Hit> l : byEngine.values()) {
+                Set<String> owned = new HashSet<>();
+                for (Hit h : l) if (ownCoverOf(h)) owned.add(pageKey(h.url));
+                if (owned.isEmpty()) continue;
+                List<Hit> first = new ArrayList<>(), rest = new ArrayList<>();
+                for (Hit h : l) (ownCoverOf(h) || !owned.contains(pageKey(h.url)) ? first : rest).add(h);
+                l.clear();
+                l.addAll(first);
+                l.addAll(rest);
+            }
             List<List<Hit>> order = new ArrayList<>(byEngine.values());
             boolean any = true;
             for (int round = 0; any || weak != null; round++) {
@@ -1615,17 +1783,124 @@ public final class Job {
                     if (round >= l.size()) continue;
                     any = true;
                     Hit h = ownCover(l.get(round));
-                    if (!relevant(h, terms, strict) || !ops.accepts(h.title, "", h.url, Sites.host(h.url))) continue;
+                    if (ops.url != null && h.engine.startsWith("bing") && !matches(h, terms)) {
+                        drops.add("url-words " + h.engine + " | " + h.url + " | " + h.title);
+                        continue;
+                    }
+                    if (!relevant(h, terms, strict)) {
+                        int[] t = tally.get(h.engine);
+                        boolean trusted = !h.engine.startsWith("bing") && !WEAK_MEDIA.contains(h.engine)
+                                && t != null && t[1] > 0 && t[0] * 10 >= t[1] * 3;
+                        if (trusted) later.add(h);
+                        else drops.add("relevance " + h.engine + " | " + h.url + " | " + h.title);
+                        continue;
+                    }
+                    if (!ops.accepts(h.title, "", h.url, Sites.host(h.url))) {
+                        drops.add("operators " + h.engine + " | " + h.url + " | " + h.title);
+                        continue;
+                    }
                     String key = h.media != null ? h.media : Sites.key(h.url);
-                    if (!seen.add(key)) continue;
+                    if (seen.contains(key)) continue;
+                    String pageId = pageKey(h.url);
+                    if (!h.engine.equals(SiteMedia.ID) && perPage.getOrDefault(pageId, 0) >= capFor(pageId)) {
+                        drops.add("page-cap " + h.engine + " | " + h.url + " | " + h.title);
+                        continue;
+                    }
+                    seen.add(key);
+                    if (!h.engine.equals(SiteMedia.ID)) perPage.merge(pageId, 1, Integer::sum);
                     Result r = meta.ranker().merge(java.util.Collections.singletonList(
                             java.util.Collections.singletonList(h))).get(0);
-                    if (rules != null && rules.factor(r.host) <= 0) continue;
+                    if (rules != null && rules.factor(r.host) <= 0) {
+                        drops.add("site-rule " + h.engine + " | " + h.url + " | " + h.title);
+                        continue;
+                    }
                     out.add(r);
                 }
             }
         }
+        covers.sort((a, b) -> Integer.compare(a.position, b.position));
+        for (Hit h : covers) {
+            if (!ops.accepts(h.title, "", h.url, Sites.host(h.url))) {
+                drops.add("operators " + h.engine + " | " + h.url + " | " + h.title);
+                continue;
+            }
+            if (seen.contains(h.media)) continue;
+            String pageId = pageKey(h.url);
+            if (perPage.getOrDefault(pageId, 0) >= capFor(pageId)) {
+                drops.add("page-cap " + h.engine + " | " + h.url + " | " + h.title);
+                continue;
+            }
+            seen.add(h.media);
+            perPage.merge(pageId, 1, Integer::sum);
+            Result r = meta.ranker().merge(java.util.Collections.singletonList(java.util.Collections.singletonList(h))).get(0);
+            if (rules != null && rules.factor(r.host) <= 0) {
+                drops.add("site-rule " + h.engine + " | " + h.url + " | " + h.title);
+                continue;
+            }
+            out.add(r);
+        }
+        for (Hit h : later) {
+            if (!ops.accepts(h.title, "", h.url, Sites.host(h.url))) {
+                drops.add("operators " + h.engine + " | " + h.url + " | " + h.title);
+                continue;
+            }
+            String key = h.media != null ? h.media : Sites.key(h.url);
+            if (seen.contains(key)) continue;
+            String pageId = pageKey(h.url);
+            if (perPage.getOrDefault(pageId, 0) >= capFor(pageId)) {
+                drops.add("page-cap " + h.engine + " | " + h.url + " | " + h.title);
+                continue;
+            }
+            seen.add(key);
+            perPage.merge(pageId, 1, Integer::sum);
+            Result r = meta.ranker().merge(java.util.Collections.singletonList(java.util.Collections.singletonList(h))).get(0);
+            if (rules != null && rules.factor(r.host) <= 0) {
+                drops.add("site-rule " + h.engine + " | " + h.url + " | " + h.title);
+                continue;
+            }
+            out.add(r);
+        }
+        lastDrops = drops;
         return out;
+    }
+
+    private volatile List<String> lastDrops = java.util.Collections.emptyList();
+
+    public List<String> drops() {
+        return lastDrops;
+    }
+
+    private static final int MAX_PER_PAGE = 2;
+    private static final java.util.regex.Pattern TIKTOK_VIDEO = java.util.regex.Pattern.compile("/@[^/]*/video/(\\d{10,25})");
+
+    private static final java.util.regex.Pattern SINGLE_COVER = java.util.regex.Pattern.compile(
+            "^(tiktok\\.com/video/|youtube\\.com/(watch|shorts)|youtu\\.be/|instagram\\.com/(reel|p|tv)/)");
+
+    static int capFor(String pageId) {
+        return SINGLE_COVER.matcher(pageId).find() ? 1 : MAX_PER_PAGE;
+    }
+
+    private static final java.util.regex.Pattern COVER_ID = java.util.regex.Pattern.compile("[?&]itemId=(\\d{10,25})");
+
+    static boolean ownCoverOf(Hit h) {
+        if (h.media == null) return false;
+        java.util.regex.Matcher c = COVER_ID.matcher(h.media);
+        return c.find() && h.url.contains("/video/" + c.group(1));
+    }
+
+    private static final java.util.regex.Pattern INSTAGRAM_POST = java.util.regex.Pattern.compile("/(reels?|p|tv)/([A-Za-z0-9_-]{5,})");
+
+    static String pageKey(String url) {
+        String host = Sites.host(url);
+        if (host != null && (host.equals("tiktok.com") || host.endsWith(".tiktok.com"))) {
+            java.util.regex.Matcher m = TIKTOK_VIDEO.matcher(url);
+            if (m.find()) return "tiktok.com/video/" + m.group(1);
+        }
+        if (host != null && (host.equals("instagram.com") || host.endsWith(".instagram.com"))) {
+            java.util.regex.Matcher m = INSTAGRAM_POST.matcher(url);
+            if (m.find()) return "instagram.com/" + (m.group(1).equals("p") ? "p" : "reel") + "/" + m.group(2);
+        }
+        return Sites.key(url);
     }
 
     private boolean relevant(Hit h, List<String> terms, Set<String> strict) {

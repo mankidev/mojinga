@@ -44,6 +44,14 @@ final class Prefs {
         sp.edit().putBoolean("safe_search", on).apply();
     }
 
+    boolean devOn() {
+        return sp.getBoolean("dev_on", true);
+    }
+
+    void setDevOn(boolean on) {
+        sp.edit().putBoolean("dev_on", on).apply();
+    }
+
     void setAdsOn(boolean on) {
         sp.edit().putBoolean("block_ads", on).apply();
     }
@@ -90,7 +98,14 @@ final class Prefs {
         }
     }
 
+    private volatile int sitesRev;
+
+    int sitesRevision() {
+        return sitesRev;
+    }
+
     synchronized void setSite(String host, String rule) {
+        sitesRev++;
         siteRule(host);
         if (rule.equals("none")) sites.remove(host);
         else sites.put(host, rule);

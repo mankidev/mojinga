@@ -9,11 +9,13 @@
     <string name="js_on">Activer JavaScript sur ce site</string>
     <string name="forget">Tout oublier et fermer</string>
     <string name="open_with">Ouvrir avec une autre application ?</string>
+    <string name="open_in">Ouvrir dans %1$s ?</string>
     <string name="open">Ouvrir</string>
     <string name="cancel">Annuler</string>
     <string name="block_ads">Bloqueur de pubs</string>
     <string name="safe_search">Recherche sécurisée</string>
     <string name="block_trackers">Bloqueur de traqueurs</string>
+    <string name="dev_mode">Mode développeur</string>
     <string name="tabs">Onglets</string>
     <string name="new_tab">Nouvel onglet</string>
     <string name="close_tab">Fermer l\'onglet</string>

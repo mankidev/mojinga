@@ -10,11 +10,13 @@
     <string name="js_on">Turn on JavaScript on this site</string>
     <string name="forget">Forget everything and close</string>
     <string name="open_with">Open with another app?</string>
+    <string name="open_in">Open in %1$s?</string>
     <string name="open">Open</string>
     <string name="cancel">Cancel</string>
     <string name="block_ads">Ad blocker</string>
     <string name="safe_search">Safe search</string>
     <string name="block_trackers">Tracker blocker</string>
+    <string name="dev_mode">Developer mode</string>
     <string name="tabs">Tabs</string>
     <string name="new_tab">New tab</string>
     <string name="close_tab">Close tab</string>

@@ -36,6 +36,7 @@ import android.view.WindowManager;
 import android.view.inputmethod.EditorInfo;
 import android.view.inputmethod.InputMethodManager;
 import android.webkit.CookieManager;
+import android.webkit.MimeTypeMap;
 import android.webkit.URLUtil;
 import android.webkit.WebChromeClient;
 import android.webkit.WebResourceRequest;
@@ -149,7 +150,7 @@ public final class MainActivity extends Activity {
     private boolean refreshing;
     private float pullStart;
     private float pullDistance;
-    private String verifyBack;
+    private volatile String verifyBack;
     private String verifyHost;
     private String verifyReady;
     private String verifyEngine;
@@ -162,33 +163,59 @@ public final class MainActivity extends Activity {
     @Override
     protected void onCreate(Bundle state) {
         super.onCreate(state);
-        prefs = new Prefs(this);
+        if (com.mojinga.Dev.ON && !getSharedPreferences("mojinga", MODE_PRIVATE).getBoolean("dev_on", true)) Jank.ON = false;
+        if (com.mojinga.Dev.ON) {
+            if (Jank.ON) com.mojinga.search.Trace.sink = Jank::mark;
+            android.os.HandlerThread metrics = new android.os.HandlerThread("frame-metrics");
+            metrics.start();
+            getWindow().addOnFrameMetricsAvailableListener((w, m, dropped) -> {
+                if (!Jank.ON) return;
+                long total = m.getMetric(android.view.FrameMetrics.TOTAL_DURATION) / 1_000_000;
+                if (total < 100) return;
+                Jank.mark("metrics total " + total
+                        + " delay " + m.getMetric(android.view.FrameMetrics.UNKNOWN_DELAY_DURATION) / 1_000_000
+                        + " input " + m.getMetric(android.view.FrameMetrics.INPUT_HANDLING_DURATION) / 1_000_000
+                        + " anim " + m.getMetric(android.view.FrameMetrics.ANIMATION_DURATION) / 1_000_000
+                        + " layout " + m.getMetric(android.view.FrameMetrics.LAYOUT_MEASURE_DURATION) / 1_000_000
+                        + " draw " + m.getMetric(android.view.FrameMetrics.DRAW_DURATION) / 1_000_000
+                        + " sync " + m.getMetric(android.view.FrameMetrics.SYNC_DURATION) / 1_000_000
+                        + " gpu-cmd " + m.getMetric(android.view.FrameMetrics.COMMAND_ISSUE_DURATION) / 1_000_000
+                        + " swap " + m.getMetric(android.view.FrameMetrics.SWAP_BUFFERS_DURATION) / 1_000_000
+                        + " dropped " + dropped);
+            }, new android.os.Handler(metrics.getLooper()));
+        }
+        Jank.begin();
+        Jank.mark("lifecycle onCreate");
+        prefs = Jank.timed("prefs", () -> new Prefs(this));
         tasteStore = new TasteStore(this);
         new Thread(() -> {
             taste = tasteStore.load();
             applyTaste();
         }, "taste").start();
-        meta = new Meta(Engine.all());
+        meta = Jank.timed("engines", () -> new Meta(Engine.all()));
         Engine.safeOff = !prefs.safeOn();
-        applySafeCookies();
-        blocker = new Blocker(this);
+        Jank.timed("safe cookies", this::applySafeCookies);
+        blocker = Jank.timed("blocker", () -> new Blocker(this));
         new Thread(() -> {
             try {
                 com.mojinga.search.Ranker.loadAdultSites(getAssets().open("adult_sites.bin"));
             } catch (java.io.IOException ignored) {
             }
         }, "adult-sites").start();
-        buildUi();
-        scout = new Scout(this, root, blocker);
-        local = new Local(this, meta, scout, prefs);
+        Jank.timed("build ui", this::buildUi);
+        scout = Jank.timed("scout", () -> new Scout(this, root, blocker));
+        local = Jank.timed("local", () -> new Local(this, meta, scout, prefs));
         boolean metered = local.metered();
         String lang = java.util.Locale.getDefault().getLanguage();
         java.util.List<String> langs = new java.util.ArrayList<>(java.util.Arrays.asList(lang, "en"));
         if (lang.equals("en")) langs.remove(1);
         if (Engine.safeOff) langs.add("adult");
-        new Thread(() -> com.mojinga.engine.SmallWeb.refresh(getFilesDir(), metered, langs), "small-web").start();
-        guard = new Guard(this);
-        guard.start(local.metered());
+        new Thread(() -> {
+            android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_BACKGROUND);
+            com.mojinga.engine.SmallWeb.refresh(getFilesDir(), metered, langs);
+        }, "small-web").start();
+        guard = Jank.timed("guard", () -> new Guard(this));
+        Jank.timed("guard start", () -> guard.start(local.metered()));
         com.mojinga.search.Ranker.danger = guard::bad;
         new Thread(() -> {
             try (java.io.InputStream in = getAssets().open("autoconsent.js")) {
@@ -199,11 +226,15 @@ public final class MainActivity extends Activity {
             } catch (java.io.IOException ignored) {
             }
         }, "consent").start();
+        Jank.memLog(this, this::memLine);
+        Jank.mark("wipe begin");
         Wipe.all(this, web, () -> {
+            Jank.mark("wipe done");
             applySafeCookies();
             warmEngines();
         }, true);
-        if (!handle(getIntent())) {
+        if (!Jank.timed("handle intent", () -> handle(getIntent()))) {
+            Jank.mark("home page load");
             web.loadUrl(Local.BASE);
             address.requestFocus();
             getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_VISIBLE
@@ -607,7 +638,7 @@ public final class MainActivity extends Activity {
     }
 
     private WebView newTab(String url) {
-        WebView w = new WebView(this);
+        WebView w = Jank.view(this, "tab");
         w.setBackgroundColor(getColor(R.color.bg));
         setupWeb(w);
         setupPull(w);
@@ -787,7 +818,7 @@ public final class MainActivity extends Activity {
         }
         boolean fresh = next == null;
         if (fresh) {
-            next = new WebView(this);
+            next = Jank.view(this, "next");
             next.setBackgroundColor(getColor(R.color.bg));
             setupWeb(next);
             setupPull(next);
@@ -1142,12 +1173,13 @@ public final class MainActivity extends Activity {
                 if (req.isForMainFrame() && prefs.adsOn() && !guardPass.contains(normalHost(u.getHost())) && blocker.document(u.toString(), u.getHost())) {
                     return guardPage(u);
                 }
-                if (!req.isForMainFrame()) {
+                if (!req.isForMainFrame() && !(view == web && verifyBack != null)) {
                     requestsOn.computeIfAbsent(view, k -> new java.util.concurrent.atomic.AtomicInteger()).incrementAndGet();
                     int type = Blocker.type(req);
                     boolean stop = blocker.request(req, type, hosts.get(view), prefs.adsOn(), prefs.trackersOn());
                     note(view, (stop ? "B " : "  ") + type + " " + u);
                     if (stop) {
+                        if (Jank.ON) Jank.mark("blocked type=" + type + " " + u);
                         countBlocked(view);
                         return new WebResourceResponse("text/plain", "utf-8", new ByteArrayInputStream(new byte[0]));
                     }
@@ -1170,6 +1202,7 @@ public final class MainActivity extends Activity {
                     }
                     return true;
                 }
+                if (Local.owns(u) && "/search".equals(u.getPath()) && req.isForMainFrame()) Local.wakePolls();
                 if (Local.owns(u) && "/verify".equals(u.getPath())) {
                     if (fromLocal(view)) startVerify(view.getUrl(), u.getQueryParameter("e"), u.getQueryParameter("u"));
                     return true;
@@ -1177,7 +1210,7 @@ public final class MainActivity extends Activity {
                 if (Local.owns(u) && !fromLocal(view)) return true;
                 String scheme = u.getScheme() == null ? "" : u.getScheme();
                 if (!scheme.equals("http") && !scheme.equals("https")) {
-                    external(u.toString());
+                    external(u.toString(), view.getUrl());
                     return true;
                 }
                 if (req.isForMainFrame() && !req.hasGesture() && !req.isRedirect() && settled.contains(view) && !Local.owns(u)
@@ -1225,6 +1258,7 @@ public final class MainActivity extends Activity {
 
             @Override
             public void onPageStarted(WebView view, String url, Bitmap icon) {
+                Jank.mark("page start " + Jank.where(url));
                 translated.remove(view);
                 String h = url == null ? null : Uri.parse(url).getHost();
                 if (h != null) hosts.put(view, h);
@@ -1269,6 +1303,7 @@ public final class MainActivity extends Activity {
 
             @Override
             public void onPageFinished(WebView view, String url) {
+                Jank.mark("page done " + Jank.where(url));
                 settled.add(view);
                 long[] t = timing.get(view);
                 if (t != null && t[2] == 0) t[2] = android.os.SystemClock.uptimeMillis();
@@ -1304,6 +1339,12 @@ public final class MainActivity extends Activity {
         });
 
         w.setWebChromeClient(new WebChromeClient() {
+            @Override
+            public boolean onConsoleMessage(android.webkit.ConsoleMessage m) {
+                if (Jank.ON) Jank.mark("console " + m.messageLevel() + " " + m.message() + " @" + Jank.where(m.sourceId()) + ":" + m.lineNumber());
+                return super.onConsoleMessage(m);
+            }
+
             @Override
             public boolean onCreateWindow(WebView view, boolean isDialog, boolean isUserGesture, android.os.Message resultMsg) {
                 return openWindow(view, isUserGesture, resultMsg);
@@ -1366,7 +1407,7 @@ public final class MainActivity extends Activity {
             }
         });
 
-        w.setDownloadListener((url, ua, disposition, mime, length) -> download(w, url, ua, disposition, mime, length));
+        w.setDownloadListener((url, ua, disposition, mime, length) -> download(w, url, ua, disposition, mime, length, false));
         w.setFindListener((active, matches, done) -> {
             if (w != web || !finding()) return;
             if (findInput.getText().length() == 0) findCount.setText("");
@@ -1418,7 +1459,10 @@ public final class MainActivity extends Activity {
             String home = e.home(turkish);
             if (home != null) urls.add(home);
         }
-        root.postDelayed(() -> scout.warm(urls), 600);
+        root.postDelayed(() -> {
+            Jank.mark("scout warm " + urls.size() + " pages");
+            scout.warm(urls);
+        }, 600);
         new Thread(meta::warm, "warm").start();
     }
 
@@ -1431,6 +1475,8 @@ public final class MainActivity extends Activity {
         verifyHost = t.getHost();
         verifyReady = e.ready();
         verifyEngine = e.id;
+        Shield.paused = true;
+        if (Jank.ON) Jank.mark("verify start " + e.id + " shields paused");
         web.loadUrl(target);
     }
 
@@ -1440,6 +1486,7 @@ public final class MainActivity extends Activity {
         Uri u = Uri.parse(url);
         if (Local.owns(u)) {
             verifyBack = null;
+            Shield.paused = false;
             return;
         }
         if (verifyHost == null || !verifyHost.equals(u.getHost())) return;
@@ -1458,6 +1505,8 @@ public final class MainActivity extends Activity {
     private void returnFromVerify() {
         String back = verifyBack;
         verifyBack = null;
+        Shield.paused = false;
+        if (Jank.ON) Jank.mark("verify passed " + verifyEngine);
         verifyLoop.removeCallbacksAndMessages(null);
         if (verifyEngine != null) local.retry(verifyEngine);
         WebBackForwardList list = web.copyBackForwardList();
@@ -1967,7 +2016,7 @@ public final class MainActivity extends Activity {
             card.addView(menuRow(R.drawable.ic_eye, R.string.link_preview, R.color.text, () -> preview(link), pw));
             card.addView(menuRow(R.drawable.ic_copy, R.string.link_copy, R.color.text, () -> copyText(link), pw));
             if (!label.isEmpty()) card.addView(menuRow(R.drawable.ic_type, R.string.link_copy_text, R.color.text, () -> copyText(label), pw));
-            card.addView(menuRow(R.drawable.ic_download, R.string.link_download, R.color.text, () -> download(from, link, ua, null, null, -1), pw));
+            card.addView(menuRow(R.drawable.ic_download, R.string.link_download, R.color.text, () -> download(from, link, ua, null, null, -1, false), pw));
             card.addView(menuRow(R.drawable.ic_share_2, R.string.link_share, R.color.text, () -> shareText(link), pw));
         }
         if (img != null) {
@@ -1979,7 +2028,7 @@ public final class MainActivity extends Activity {
                 card.addView(gap, glp);
             }
             card.addView(menuRow(R.drawable.ic_image_plus, R.string.image_new_tab, R.color.text, () -> backgroundTab(img), pw));
-            card.addView(menuRow(R.drawable.ic_download, R.string.image_download, R.color.text, () -> download(from, img, ua, null, null, -1), pw));
+            card.addView(menuRow(R.drawable.ic_download, R.string.image_download, R.color.text, () -> download(from, img, ua, null, null, -1, true), pw));
             card.addView(menuRow(R.drawable.ic_copy, R.string.image_copy, R.color.text, () -> copyText(img), pw));
         }
         android.widget.ScrollView scroll = new android.widget.ScrollView(this);
@@ -2020,7 +2069,7 @@ public final class MainActivity extends Activity {
     }
 
     private void backgroundTab(String url) {
-        WebView w = new WebView(this);
+        WebView w = Jank.view(this, "tab");
         w.setBackgroundColor(getColor(R.color.bg));
         setupWeb(w);
         setupPull(w);
@@ -2032,7 +2081,7 @@ public final class MainActivity extends Activity {
 
     private void preview(String url) {
         closePreview(false);
-        WebView w = new WebView(this);
+        WebView w = Jank.view(this, "tab");
         w.setBackgroundColor(getColor(R.color.bg));
         setupWeb(w);
         setupPull(w);
@@ -2195,6 +2244,12 @@ public final class MainActivity extends Activity {
             prefs.setTrackersOn(on);
             changed[0] = true;
         }));
+        if (com.mojinga.Dev.ON) {
+            card.addView(toggleRow(R.drawable.ic_code_xml, R.string.dev_mode, Jank.ON, on -> {
+                prefs.setDevOn(on);
+                Jank.set(on, this, this::memLine);
+            }));
+        }
         pw.setOnDismissListener(() -> {
             if (changed[0] && host != null || safeChanged[0] && host == null || desktopChanged[0]) web.reload();
         });
@@ -2288,7 +2343,7 @@ public final class MainActivity extends Activity {
         return row;
     }
 
-    private void external(String url) {
+    private void external(String url, String pageUrl) {
         Intent intent;
         try {
             intent = url.startsWith("intent:") ? Intent.parseUri(url, Intent.URI_INTENT_SCHEME)
@@ -2300,23 +2355,164 @@ public final class MainActivity extends Activity {
         intent.setComponent(null);
         intent.setSelector(null);
         Intent finalIntent = intent;
-        new AlertDialog.Builder(this)
-                .setMessage(R.string.open_with)
-                .setPositiveButton(R.string.open, (d, w) -> {
-                    try {
-                        startActivity(finalIntent);
-                    } catch (ActivityNotFoundException ignored) {
-                        String fallback = finalIntent.getStringExtra("browser_fallback_url");
-                        if (fallback != null && URLUtil.isNetworkUrl(fallback)) go(fallback);
-                    }
-                })
-                .setNegativeButton(R.string.cancel, null)
-                .show();
+        android.graphics.drawable.Drawable icon = null;
+        CharSequence title = getString(R.string.open_with);
+        try {
+            android.content.pm.PackageManager pm = getPackageManager();
+            android.content.pm.ResolveInfo ri = pm.resolveActivity(intent, android.content.pm.PackageManager.MATCH_DEFAULT_ONLY);
+            if (ri != null && ri.activityInfo != null && !"android".equals(ri.activityInfo.packageName)
+                    && !getPackageName().equals(ri.activityInfo.packageName)) {
+                icon = ri.loadIcon(pm);
+                CharSequence app = ri.loadLabel(pm);
+                if (app != null && app.length() > 0) title = getString(R.string.open_in, app);
+            }
+        } catch (RuntimeException ignored) {
+        }
+        String fallbackUrl = intent.getStringExtra("browser_fallback_url");
+        boolean webFallback = fallbackUrl != null && URLUtil.isNetworkUrl(fallbackUrl);
+        Uri data = intent.getData();
+        String sub = webFallback ? fallbackUrl : data != null ? data.toString() : url;
+        String siteHost = webFallback ? Uri.parse(fallbackUrl).getHost() : pageUrl == null ? null : Uri.parse(pageUrl).getHost();
+        if (siteHost != null && Local.owns(Uri.parse(webFallback ? fallbackUrl : pageUrl))) siteHost = null;
+        String iconHost = siteHost == null ? null : siteHost.toLowerCase(java.util.Locale.ROOT).replaceFirst("^www\\.", "");
+        ImageView logo = confirmCard(icon, R.drawable.ic_app_window, title, sub, R.string.open, () -> {
+            try {
+                startActivity(finalIntent);
+            } catch (ActivityNotFoundException ignored) {
+                String fallback = finalIntent.getStringExtra("browser_fallback_url");
+                if (fallback != null && URLUtil.isNetworkUrl(fallback)) go(fallback);
+            }
+        });
+        if (icon == null && iconHost != null && local != null) {
+            new Thread(() -> {
+                byte[] d = local.iconFor(iconHost);
+                Bitmap bmp = d == null || d.length == 0 ? null : android.graphics.BitmapFactory.decodeByteArray(d, 0, d.length);
+                if (bmp == null) return;
+                runOnUiThread(() -> {
+                    logo.setImageTintList(null);
+                    logo.setPadding(0, 0, 0, 0);
+                    logo.setBackground(null);
+                    logo.setScaleType(ImageView.ScaleType.FIT_CENTER);
+                    logo.setClipToOutline(true);
+                    logo.setOutlineProvider(new android.view.ViewOutlineProvider() {
+                        @Override
+                        public void getOutline(View v, android.graphics.Outline o) {
+                            o.setRoundRect(0, 0, v.getWidth(), v.getHeight(), dp(10));
+                        }
+                    });
+                    logo.setImageBitmap(bmp);
+                });
+            }, "open-with-icon").start();
+        }
+    }
+
+    private ImageView confirmCard(android.graphics.drawable.Drawable icon, int fallbackIcon, CharSequence title,
+                             CharSequence sub, int okLabel, Runnable ok) {
+        LinearLayout card = new LinearLayout(this);
+        card.setOrientation(LinearLayout.VERTICAL);
+        card.setPadding(dp(20), dp(20), dp(20), dp(16));
+        GradientDrawable bg = new GradientDrawable();
+        bg.setColor(getColor(R.color.menu));
+        bg.setCornerRadius(dp(20));
+        bg.setStroke(dp(1), getColor(R.color.menu_line));
+        card.setBackground(bg);
+
+        LinearLayout head = new LinearLayout(this);
+        head.setOrientation(LinearLayout.HORIZONTAL);
+        head.setGravity(Gravity.CENTER_VERTICAL);
+        ImageView iv = new ImageView(this);
+        if (icon != null) {
+            iv.setImageDrawable(icon);
+        } else {
+            iv.setImageResource(fallbackIcon);
+            iv.setImageTintList(ColorStateList.valueOf(getColor(R.color.text)));
+            iv.setPadding(dp(9), dp(9), dp(9), dp(9));
+            GradientDrawable dot = new GradientDrawable();
+            dot.setShape(GradientDrawable.OVAL);
+            dot.setColor(getColor(R.color.panel));
+            iv.setBackground(dot);
+        }
+        head.addView(iv, new LinearLayout.LayoutParams(dp(40), dp(40)));
+        LinearLayout words = new LinearLayout(this);
+        words.setOrientation(LinearLayout.VERTICAL);
+        TextView t1 = new TextView(this);
+        t1.setText(title);
+        t1.setTextColor(getColor(R.color.text));
+        t1.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
+        t1.setMaxLines(3);
+        t1.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        words.addView(t1);
+        if (sub != null && sub.length() > 0) {
+            TextView t2 = new TextView(this);
+            t2.setText(sub);
+            t2.setTextColor(getColor(R.color.dim));
+            t2.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
+            t2.setMaxLines(3);
+            t2.setEllipsize(android.text.TextUtils.TruncateAt.END);
+            t2.setTextIsSelectable(false);
+            LinearLayout.LayoutParams slp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            slp.topMargin = dp(2);
+            words.addView(t2, slp);
+        }
+        LinearLayout.LayoutParams wlp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1);
+        wlp.setMarginStart(dp(14));
+        head.addView(words, wlp);
+        card.addView(head);
+
+        PopupWindow pw = new PopupWindow(card, Math.min(dp(320), root.getWidth() - dp(48)), ViewGroup.LayoutParams.WRAP_CONTENT, true);
+        LinearLayout buttons = new LinearLayout(this);
+        buttons.setOrientation(LinearLayout.HORIZONTAL);
+        TextView no = pill(R.string.cancel, R.color.field, R.color.text);
+        no.setOnClickListener(v -> closeMenu(pw, null));
+        TextView yes = pill(okLabel, R.color.accent, R.color.bg);
+        yes.setOnClickListener(v -> closeMenu(pw, ok));
+        LinearLayout.LayoutParams nlp = new LinearLayout.LayoutParams(0, dp(44), 1);
+        nlp.setMarginEnd(dp(10));
+        buttons.addView(no, nlp);
+        buttons.addView(yes, new LinearLayout.LayoutParams(0, dp(44), 1));
+        LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        blp.topMargin = dp(20);
+        card.addView(buttons, blp);
+
+        pw.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
+        pw.setElevation(dp(16));
+        pw.setAnimationStyle(0);
+        pw.setOutsideTouchable(true);
+        card.setAlpha(0f);
+        card.setScaleX(.92f);
+        card.setScaleY(.92f);
+        card.animate().alpha(1f).scaleX(1f).scaleY(1f).setDuration(200)
+                .setInterpolator(new PathInterpolator(.2f, .8f, .2f, 1f)).start();
+        pw.showAtLocation(root, Gravity.CENTER, 0, 0);
+        View top = pw.getContentView().getRootView();
+        if (top.getLayoutParams() instanceof android.view.WindowManager.LayoutParams) {
+            android.view.WindowManager.LayoutParams lp = (android.view.WindowManager.LayoutParams) top.getLayoutParams();
+            lp.flags |= android.view.WindowManager.LayoutParams.FLAG_DIM_BEHIND;
+            lp.dimAmount = 0.45f;
+            ((android.view.WindowManager) getSystemService(Context.WINDOW_SERVICE)).updateViewLayout(top, lp);
+        }
+        return iv;
+    }
+
+    private TextView pill(int label, int fill, int color) {
+        TextView b = new TextView(this);
+        b.setText(label);
+        b.setGravity(Gravity.CENTER);
+        b.setTextColor(getColor(color));
+        b.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
+        b.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
+        GradientDrawable shape = new GradientDrawable();
+        shape.setColor(getColor(fill));
+        shape.setCornerRadius(dp(22));
+        b.setBackground(new RippleDrawable(ColorStateList.valueOf(0x33FFFFFF), shape, null));
+        b.setClickable(true);
+        return b;
     }
 
     private void sendConsent(WebView view, String url) {
         String js = consentJs;
         if (js == null || url == null || !url.startsWith("http") || Local.owns(Uri.parse(url))) return;
+        if (verifyBack != null || url.contains("/sorry/")) return;
         if (!view.getSettings().getJavaScriptEnabled() || consentSent.contains(view)) return;
         view.evaluateJavascript(CHALLENGE_CHECK, v -> {
             if (!"0".equals(v) || !url.equals(view.getUrl()) || !consentSent.add(view)) return;
@@ -2355,7 +2551,7 @@ public final class MainActivity extends Activity {
         return new WebResourceResponse("text/html", "utf-8", new ByteArrayInputStream(html.getBytes(java.nio.charset.StandardCharsets.UTF_8)));
     }
 
-    private void download(WebView from, String url, String ua, String disposition, String mime, long length) {
+    private void download(WebView from, String url, String ua, String disposition, String mime, long length, boolean image) {
         if (!URLUtil.isNetworkUrl(url)) return;
         String host = normalHost(Uri.parse(url).getHost());
         if (android.os.SystemClock.uptimeMillis() - lastTouch > DOWNLOAD_GRACE_MS) {
@@ -2363,7 +2559,7 @@ public final class MainActivity extends Activity {
             android.widget.Toast.makeText(this, getString(R.string.download_blocked, host), android.widget.Toast.LENGTH_LONG).show();
             return;
         }
-        String name = URLUtil.guessFileName(url, disposition, mime);
+        String name = fileName(url, disposition, mime, image);
         StringBuilder msg = new StringBuilder(name);
         if (mime != null && !mime.isEmpty()) msg.append('\n').append(mime);
         if (length > 0) msg.append('\n').append(android.text.format.Formatter.formatShortFileSize(this, length));
@@ -2373,13 +2569,23 @@ public final class MainActivity extends Activity {
         new AlertDialog.Builder(this)
                 .setTitle(R.string.download_title)
                 .setMessage(msg.toString())
-                .setPositiveButton(R.string.download, (d, w) -> startDownload(url, ua, disposition, mime))
+                .setPositiveButton(R.string.download, (d, w) -> startDownload(url, ua, disposition, mime, image))
                 .setNegativeButton(R.string.cancel, null)
                 .show();
     }
 
-    private void startDownload(String url, String ua, String disposition, String mime) {
+    private static String fileName(String url, String disposition, String mime, boolean image) {
         String name = URLUtil.guessFileName(url, disposition, mime);
+        if (!image) return name;
+        int dot = name.lastIndexOf('.');
+        String ext = dot < 0 ? "" : name.substring(dot + 1).toLowerCase(java.util.Locale.ROOT);
+        if (ext.equals("bin")) return name.substring(0, dot) + ".jpg";
+        if (!MimeTypeMap.getSingleton().hasExtension(ext)) return name + ".jpg";
+        return name;
+    }
+
+    private void startDownload(String url, String ua, String disposition, String mime, boolean image) {
+        String name = fileName(url, disposition, mime, image);
         DownloadManager.Request r = new DownloadManager.Request(Uri.parse(url));
         r.setMimeType(mime);
         r.addRequestHeader("User-Agent", ua);
@@ -2443,7 +2649,9 @@ public final class MainActivity extends Activity {
 
     @Override
     protected void onStart() {
+        long lt0 = android.os.SystemClock.uptimeMillis();
         super.onStart();
+        if (Jank.ON) getWindow().getDecorView().post(() -> Jank.mark("lifecycle onStart+frame " + (android.os.SystemClock.uptimeMillis() - lt0) + " ms"));
         if (web != null) {
             web.resumeTimers();
             web.onResume();
@@ -2451,7 +2659,33 @@ public final class MainActivity extends Activity {
     }
 
     @Override
+    public boolean dispatchTouchEvent(android.view.MotionEvent ev) {
+        if (!Jank.ON) return super.dispatchTouchEvent(ev);
+        int action = ev.getActionMasked();
+        long at = ev.getEventTime();
+        long start = android.os.SystemClock.uptimeMillis();
+        boolean handled = super.dispatchTouchEvent(ev);
+        if (action == android.view.MotionEvent.ACTION_DOWN || action == android.view.MotionEvent.ACTION_UP) {
+            long done = android.os.SystemClock.uptimeMillis();
+            String kind = action == android.view.MotionEvent.ACTION_DOWN ? "down" : "up";
+            android.view.Choreographer.getInstance().postFrameCallback(f -> Jank.mark("touch " + kind
+                    + " queue " + (start - at) + " ms dispatch " + (done - start) + " ms next frame "
+                    + (android.os.SystemClock.uptimeMillis() - at) + " ms"));
+        }
+        return handled;
+    }
+
+    @Override
     protected void onStop() {
+        long lt0 = android.os.SystemClock.uptimeMillis();
+        try {
+            stopInner();
+        } finally {
+            Jank.mark("lifecycle onStop " + (android.os.SystemClock.uptimeMillis() - lt0) + " ms");
+        }
+    }
+
+    private void stopInner() {
         settlePick();
         com.mojinga.search.Taste t = taste;
         if (t != null) new Thread(() -> tasteStore.save(t), "taste-save").start();
@@ -2462,8 +2696,21 @@ public final class MainActivity extends Activity {
         super.onStop();
     }
 
+    private String memLine() {
+        WebView w = web;
+        Shield sh = w == null ? null : shields.get(w);
+        java.util.concurrent.atomic.AtomicInteger r = w == null ? null : requestsOn.get(w), b = w == null ? null : blockedOn.get(w);
+        long shotBytes = 0;
+        for (Bitmap x : shots.values()) if (x != null) shotBytes += x.getByteCount();
+        return String.format(java.util.Locale.ROOT, "tabs=%d shields=%d shots=%dK req=%d blocked=%d inits=%d gens=%d genNames=%dK genCss=%dK",
+                tabs.size(), shields.size(), shotBytes >> 10, r == null ? 0 : r.get(), b == null ? 0 : b.get(),
+                sh == null ? 0 : sh.inits.get(), sh == null ? 0 : sh.gens.get(),
+                sh == null ? 0 : sh.genNames.get() >> 10, sh == null ? 0 : sh.genChars.get() >> 10);
+    }
+
     @Override
     protected void onDestroy() {
+        Jank.memStop();
         if (isFinishing()) {
             local.forget();
             Wipe.all(this, web);

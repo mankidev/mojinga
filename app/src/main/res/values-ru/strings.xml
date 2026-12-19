@@ -9,11 +9,13 @@
     <string name="js_on">Включить JavaScript на этом сайте</string>
     <string name="forget">Забыть всё и закрыть</string>
     <string name="open_with">Открыть в другом приложении?</string>
+    <string name="open_in">Открыть в %1$s?</string>
     <string name="open">Открыть</string>
     <string name="cancel">Отмена</string>
     <string name="block_ads">Блокировка рекламы</string>
     <string name="safe_search">Безопасный поиск</string>
     <string name="block_trackers">Блокировка трекеров</string>
+    <string name="dev_mode">Режим разработчика</string>
     <string name="tabs">Вкладки</string>
     <string name="new_tab">Новая вкладка</string>
     <string name="close_tab">Закрыть вкладку</string>

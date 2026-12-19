@@ -60,12 +60,26 @@ public class Http {
             return base;
         }
 
-        private <T> T guard(Call<T> call) throws IOException {
+        public boolean stopped() {
+            return stop.getAsBoolean();
+        }
+
+        private <T> T guard(String what, String url, Call<T> call) throws IOException {
             if (stop.getAsBoolean()) throw new Stopped();
             java.util.function.BooleanSupplier before = STOP.get();
             STOP.set(stop);
+            long t0 = System.nanoTime();
             try {
-                return call.run();
+                T out = call.run();
+                if (Trace.on()) {
+                    long size = out instanceof String ? ((String) out).length() : out instanceof byte[] ? ((byte[]) out).length : out instanceof String[] ? 0 : -1;
+                    String extra = out instanceof String[] && ((String[]) out).length > 0 ? " -> " + ((String[]) out)[0] : "";
+                    Trace.log("net " + what + " " + (System.nanoTime() - t0) / 1_000_000 + " ms " + size + " B " + url + extra);
+                }
+                return out;
+            } catch (IOException | RuntimeException e) {
+                if (Trace.on()) Trace.log("net " + what + " FAIL " + (System.nanoTime() - t0) / 1_000_000 + " ms " + e + " " + url);
+                throw e;
             } finally {
                 if (before == null) STOP.remove();
                 else STOP.set(before);
@@ -74,42 +88,42 @@ public class Http {
 
         @Override
         public String get(String url, Map<String, String> headers) throws IOException {
-            return guard(() -> base.get(url, headers));
+            return guard("get", url, () -> base.get(url, headers));
         }
 
         @Override
         public String post(String url, Map<String, String> headers, String body) throws IOException {
-            return guard(() -> base.post(url, headers, body));
+            return guard("post", url, () -> base.post(url, headers, body));
         }
 
         @Override
         public byte[] bytes(String url, int limit) throws IOException {
-            return guard(() -> base.bytes(url, limit));
+            return guard("bytes", url, () -> base.bytes(url, limit));
         }
 
         @Override
         public byte[] prefix(String url, int limit) throws IOException {
-            return guard(() -> base.prefix(url, limit));
+            return guard("prefix", url, () -> base.prefix(url, limit));
         }
 
         @Override
         public String page(String url, String ready) throws IOException {
-            return guard(() -> base.page(url, ready));
+            return guard("page", url, () -> base.page(url, ready));
         }
 
         @Override
         public String page(String url, String ready, String extract) throws IOException {
-            return guard(() -> base.page(url, ready, extract));
+            return guard("page", url, () -> base.page(url, ready, extract));
         }
 
         @Override
         public String location(String url, String referer) throws IOException {
-            return guard(() -> base.location(url, referer));
+            return guard("location", url, () -> base.location(url, referer));
         }
 
         @Override
         public String[] locate(String url, String referer, boolean cookies) throws IOException {
-            return guard(() -> base.locate(url, referer, cookies));
+            return guard("locate", url, () -> base.locate(url, referer, cookies));
         }
 
         @Override

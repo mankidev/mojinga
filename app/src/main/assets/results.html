@@ -152,6 +152,7 @@ main.vids { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px
 .beam:focus-within { outline-color: #cfff0d; outline-offset: 3px; }
 </style>
 <script>(function(){var h=0;function s(){var v=window.innerHeight||0;if(v>h){h=v;document.documentElement.style.setProperty("--sh",h+"px");}}s();addEventListener("resize",s);})();</script>
+<script>(function(){var log=[],last="load",until=0,prev=0,on=false,t0=performance.now(),name=location.pathname.replace(/^\//,"")||"home";function frame(t){if(prev&&!document.hidden){var g=t-prev;if(g>=50)log.push(Math.round(prev-t0)+" gap "+Math.round(g)+" ms after "+last);}prev=t;if(t<until)requestAnimationFrame(frame);else{on=false;send();}}function watch(ms){until=Math.max(until,performance.now()+ms);if(on)return;on=true;prev=0;requestAnimationFrame(frame);}function send(){if(!log.length)return;var p=name+" "+log.join("\n"+name+" ");log=[];fetch("/api/jank?p="+encodeURIComponent(p)).catch(function(){});}document.addEventListener("visibilitychange",function(){prev=0;if(document.hidden)send();});setInterval(send,3000);window.__jank={watch:watch,mark:function(s){log.push(Math.round(performance.now()-t0)+" "+s);},note:function(s,slow){last=s;if(slow)log.push(Math.round(performance.now()-t0)+" slow "+s);}};window.addEventListener("unhandledrejection",function(e){var r=e.reason;log.push(Math.round(performance.now()-t0)+" js rejection "+String(r&&(r.stack||r.message)||r).slice(0,400));});window.addEventListener("error",function(e){log.push(Math.round(performance.now()-t0)+" js error "+e.message+" @"+e.lineno+":"+e.colno);});var down=0;document.addEventListener("pointerdown",function(){down=performance.now();watch(3000);},true);document.addEventListener("click",function(e){var n=performance.now(),t=e.target,d=t&&t.closest?t.closest("a,button,[id],[class]"):t,w=d?(d.id?"#"+d.id:d.tagName.toLowerCase()+"."+String(d.className).split(" ")[0]):"?",tx=d?String(d.textContent||"").trim().slice(0,24):"",fd=down?Math.round(n-down):-1,lag=Math.round(n-e.timeStamp);requestAnimationFrame(function(){requestAnimationFrame(function(){log.push(Math.round(n-t0)+" tap "+w+" \""+tx+"\" down>click "+fd+" ms queue "+lag+" ms handler+paint "+Math.round(performance.now()-n)+" ms");send();});});},true);watch(20000);})();</script>
 </head>
 <body>
 <header>
@@ -260,8 +261,23 @@ main.vids { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px
     a.textContent = t[1];
     a.href = "/search?q=" + encodeURIComponent(q) + (t[0] === "web" ? "" : "&tab=" + t[0]);
     if (t[0] === tab) a.className = "on";
-    a.addEventListener("click", function (e) { e.preventDefault(); location.replace(a.href); });
+    function mark(on) {
+      Array.prototype.forEach.call(tabs.children, function (x) { x.className = (on ? x === a : x.dataset.tab === tab) ? "on" : ""; });
+    }
+    a.dataset.tab = t[0];
+    a.addEventListener("pointerdown", function () { mark(true); });
+    a.addEventListener("pointercancel", function () { mark(false); });
+    a.addEventListener("click", function (e) {
+      e.preventDefault();
+      mark(true);
+      if (window.__jank) window.__jank.mark("nav tab " + t[0]);
+      location.replace(a.href);
+      setTimeout(function () { mark(false); }, 600);
+    });
     tabs.appendChild(a);
+  });
+  document.addEventListener("visibilitychange", function () {
+    Array.prototype.forEach.call(tabs.children, function (x) { x.className = x.dataset.tab === tab ? "on" : ""; });
   });
   var qin = document.getElementById("qin");
   qin.value = q;
@@ -671,7 +687,7 @@ main.vids { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px
     var df = {}, lists = [];
     titles.forEach(function (t) {
       var head = String(t || "").split(/\s[|\-\u2013\u2014:]\s|\s\|\s|\s:\s/)[0];
-      var w = simWords(head, "").filter(function (x) { return x.length > 1; });
+      var w = simWords(head, "").filter(function (x) { return x.length > 2; });
       var seen = {};
       w.forEach(function (x) {
         var f = fold(x);
@@ -693,13 +709,20 @@ main.vids { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px
       var f = fold(x);
       if (keep(x) && !used[f]) { used[f] = 1; out.push(x); }
     });
-    return out.length ? out.slice(0, 7).join(" ") : null;
+    return out.length >= 2 ? out.slice(0, 7).join(" ") : null;
   }
 
   var subSeq = 0;
 
+  function simMark(s) { if (window.__jank) window.__jank.mark("similar " + s); }
+  var simT0 = 0;
+  function simAt() { return Math.round(performance.now() - simT0) + " ms"; }
+
   function loadSimilar(r) {
     var mine = ++subSeq;
+    simT0 = performance.now();
+    simMark("open " + (r.host || ""));
+    if (window.__jank) window.__jank.watch(20000);
     var chips = document.getElementById("vchips");
     chips.textContent = "";
     simSeq++;
@@ -710,12 +733,13 @@ main.vids { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px
       started = true;
       runSimilar(r, sub);
     }
-    var timer = setTimeout(function () { if (mine === subSeq && !started) start(null); }, 3000);
+    var timer = setTimeout(function () { if (mine === subSeq && !started) { simMark("subniche timeout " + simAt()); start(null); } }, 3000);
     fetch("/api/subniche?q=" + encodeURIComponent(q) + "&u=" + encodeURIComponent(r.url))
       .then(function (res) { return res.json(); })
       .then(function (d) {
         if (mine !== subSeq) return;
         var tags = d.tags || [], qs = d.queries || [];
+        simMark("subniche " + tags.length + " tags at " + simAt());
         if (!qs.length) {
           clearTimeout(timer);
           if (!started) start(null);
@@ -754,10 +778,12 @@ main.vids { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px
     var self = r.media || r.thumb;
     var titleQuery = simQuery(r);
     var lensOk = /^https?:\/\//.test(self || "");
-    var all = { items: [] }, known = {}, shown = 0, pending = [], kept = [], lensTitles = [];
+    var all = { items: [] }, known = {}, shown = 0, pending = [], kept = [], lensTitles = [], lensBuf = [], lensLate = null;
     var mine, tick = 0, DUP = sub ? 0.2 : 0.12, TWIN = 0.1, WAIT_MS = 2500, streams = [], last = null;
     var queue = [], active = 0, started = 0, budget = 24, PARALLEL = 6, STEP = 24;
-    var mineReady = signature(r.thumb || r.media).then(function (sg) { mine = sg; });
+    var mineReady = signature(r.thumb || r.media).then(function (sg) { mine = sg; simMark("own signature at " + simAt()); });
+    var firstTile = false, loaded = 0, failed = 0;
+    simMark("run " + (sub ? "sub" : "plain") + " lens=" + lensOk + " at " + simAt());
 
     function prepare(x) {
       var e = { x: x, d: 9, img: null, ready: false, born: Date.now() };
@@ -773,6 +799,7 @@ main.vids { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px
         pump();
       }
       im.onload = function () {
+        if (!loaded++) simMark("first image loaded at " + simAt());
         var sg = measureImage(im);
         e.sig = sg;
         free();
@@ -785,6 +812,7 @@ main.vids { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px
       };
       im.onerror = function () {
         if (!proxiedOnce) { proxiedOnce = true; im.src = proxied(src); return; }
+        failed++;
         free();
         e.ready = true;
         e.dead = true;
@@ -805,7 +833,7 @@ main.vids { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px
 
     function soon() {
       if (my !== simSeq || tick) return;
-      tick = setTimeout(flush, 250);
+      tick = setTimeout(flush, shown ? 250 : 40);
     }
 
     function flush() {
@@ -822,6 +850,7 @@ main.vids { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px
         if (e.sig) kept.push(e.sig);
         all.items.push(e.x);
         box.appendChild(simTile(e.x, all, e.img));
+        if (!firstTile) { firstTile = true; simMark("first tile shown at " + simAt()); }
         shown++;
       });
       if (pending.length) tick = setTimeout(flush, 250);
@@ -832,6 +861,16 @@ main.vids { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px
     function finish() {
       var busyAny = pending.length || queue.length || streams.some(function (st) { return !st.done || st.busy; });
       load.className = busyAny ? "loadmore on" : "loadmore";
+      if (!busyAny && lensLate && my === simSeq) {
+        var late = lensLate;
+        lensLate = null;
+        simMark("lens offtopic appended " + late.length + " at " + simAt());
+        late.forEach(function (x) { queue.push(x); });
+        pump();
+        soon();
+        return;
+      }
+      if (!busyAny && my === simSeq && !finish.logged) { finish.logged = true; simMark("all done at " + simAt() + " shown=" + shown + " loaded=" + loaded + " failed=" + failed); }
       Array.prototype.slice.call(box.querySelectorAll(".wait")).forEach(function (w) { w.remove(); });
       if (!busyAny && !shown) box.appendChild(el("div", "wait", L.none));
     }
@@ -842,7 +881,7 @@ main.vids { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px
         if (lens && x.title) lensTitles.push(x.title);
         if (k === self || known[k]) return;
         known[k] = 1;
-        queue.push(x);
+        (lens ? lensBuf : queue).push(x);
       });
       pump();
       soon();
@@ -859,6 +898,8 @@ main.vids { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px
           .then(function (data) {
             if (my !== simSeq) return;
             st.busy = false;
+            if (!st.seen && data.results.length) { st.seen = true; simMark((lens ? "lens" : "images") + " first " + data.results.length + " results at " + simAt()); }
+            if (data.done && !st.logged) { st.logged = true; simMark((lens ? "lens" : "images") + " done " + data.results.length + " results at " + simAt()); }
             st.v = data.v;
             st.done = data.done;
             st.more = !!data.more;
@@ -887,6 +928,24 @@ main.vids { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px
     else if (titleHelps || !lensOk) stream(imagesUrl(titleQuery), false);
     if (lensOk && !sub) {
       stream("/api/state?q=" + encodeURIComponent(self) + "&tab=similar&light=1", true, function () {
+        var anchor = simWords(((r.title || "") + " " + (q || "")).replace(/[\/.:=?&+-]+/g, " "), r.host).map(fold).filter(function (w) { return w.length > 2; });
+        var hits = lensTitles.filter(function (t) {
+          return simWords(t, "").some(function (w) { var f = fold(w); return f.length > 2 && anchor.some(function (a) { return near(a, f); }); });
+        }).length;
+        var onTopic = !anchor.length || !lensTitles.length || hits * 5 >= lensTitles.length;
+        simMark("lens topic " + hits + "/" + lensTitles.length + " anchor=" + anchor.join(",") + (onTopic ? " keep" : " demote"));
+        var buf = lensBuf;
+        lensBuf = [];
+        if (onTopic) {
+          buf.forEach(function (x) { queue.push(x); });
+          pump();
+          soon();
+        } else {
+          lensLate = buf;
+          if (!titleHelps) stream(imagesUrl(titleQuery), false);
+          else finish();
+          return;
+        }
         var topic = topicQuery(lensTitles);
         if (topic && fold(topic) !== fold(titleQuery)) stream(imagesUrl(topic), false);
         else if (!titleHelps) stream(imagesUrl(titleQuery), false);
@@ -949,6 +1008,7 @@ main.vids { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px
   }
 
   function openViewer(r, list, restoring) {
+    if (window.__jank && !restoring) window.__jank.mark("tap image " + r.url + " | " + (r.title || "") + " | thumb " + String(r.thumb || "").slice(0, 160) + " | media " + String(r.media || "").slice(0, 200));
     vlist = list && list.length ? list : [r];
     vindex = Math.max(0, vlist.indexOf(r));
     if (!restoring) history.pushState({ viewer: 1, item: slim(r) }, "");
@@ -1077,7 +1137,20 @@ main.vids { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px
     });
   }
 
+  var jankWhat = "";
   function apply(data, force) {
+    var t0 = performance.now();
+    jankWhat = "none";
+    applyNow(data, force);
+    var d = performance.now() - t0;
+    if (window.__jank) {
+      window.__jank.mark("applied v" + data.v + " n=" + data.results.length + " tab=" + tab + " done=" + !!data.done + " " + jankWhat);
+      window.__jank.note("apply v" + data.v + " n=" + data.results.length + " " + jankWhat + " " + Math.round(d) + " ms", d >= 30);
+      window.__jank.watch(3000);
+    }
+  }
+
+  function applyNow(data, force) {
     if (jobId !== null && data.job !== jobId) force = true;
     jobId = data.job;
     done = data.done || !!data.ready;
@@ -1097,6 +1170,7 @@ main.vids { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px
       shownKeys.split("\n").forEach(function (k) { have[k] = 1; });
       var add = data.results.filter(function (r) { return !have[rkey(r)]; });
       if (!add.length) return;
+      jankWhat = "add " + add.length;
       add.forEach(function (r) { have[rkey(r)] = 1; put(r); });
       lastResults = lastResults.concat(add);
       shownKeys += "\n" + add.map(function (r) { return rkey(r); }).join("\n");
@@ -1108,6 +1182,7 @@ main.vids { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px
     var common = 0;
     while (common < oldKeys.length && common < newKeys.length && oldKeys[common] === newKeys[common]) common++;
     if (!force && oldKeys.length && common < newKeys.length && (common === oldKeys.length || stable > 0 && common >= stable)) {
+      jankWhat = "tail from " + common;
       replaceTail(data.results, common);
       return;
     }
@@ -1115,6 +1190,7 @@ main.vids { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px
       if (!data.results.length) renderList([]);
       return;
     }
+    jankWhat = "full render";
     var y = window.scrollY;
     renderList(data.results);
     if (!force && y > 0) window.scrollTo(0, y);
@@ -1199,14 +1275,24 @@ main.vids { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px
     if (!document.hidden) setTimeout(checkMore, 300);
   });
 
+  var staleStop = false;
+  document.addEventListener("visibilitychange", function () {
+    if (!document.hidden && staleStop) { staleStop = false; refresh(true); }
+  });
+
   function poll() {
     var my = ++seq;
-    fetch(url(version)).then(function (r) { return r.json(); }).then(function (data) {
+    fetch(url(version)).then(function (r) {
+      if (!r.ok) throw new Error("HTTP " + r.status + " " + r.statusText);
+      return r.json();
+    }).then(function (data) {
       if (my !== seq) return;
+      if (data.stale) { staleStop = true; return; }
       version = data.v;
       apply(data, false);
       if (!data.done || data.nichesWait) poll();
-    }).catch(function () {
+    }).catch(function (e) {
+      if (window.__jank) window.__jank.mark("poll error " + String(e && (e.stack || e.message) || e).slice(0, 400));
       if (my === seq) setTimeout(poll, 1500);
     });
   }
@@ -1214,12 +1300,18 @@ main.vids { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px
   function refresh(keepScroll, fresh) {
     var my = ++seq;
     var y = window.scrollY;
-    fetch(url(null) + (fresh ? "&fresh=1" : "")).then(function (r) { return r.json(); }).then(function (data) {
+    fetch(url(null) + (fresh ? "&fresh=1" : "")).then(function (r) {
+      if (!r.ok) throw new Error("HTTP " + r.status + " " + r.statusText);
+      return r.json();
+    }).then(function (data) {
       if (my !== seq) return;
       version = data.v;
       apply(data, true);
       if (keepScroll) window.scrollTo(0, y);
       if (!data.done || data.nichesWait) poll();
+    }).catch(function (e) {
+      if (window.__jank) window.__jank.mark("refresh error " + String(e && (e.stack || e.message) || e).slice(0, 300));
+      if (my === seq) setTimeout(function () { if (my === seq) refresh(keepScroll, false); }, 1500);
     });
   }
 

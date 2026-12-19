@@ -13,15 +13,19 @@ final class Shield {
     final java.util.concurrent.atomic.AtomicInteger inits = new java.util.concurrent.atomic.AtomicInteger();
     final java.util.concurrent.atomic.AtomicInteger gens = new java.util.concurrent.atomic.AtomicInteger();
     volatile String lastInit = "";
+    final java.util.concurrent.atomic.AtomicLong genChars = new java.util.concurrent.atomic.AtomicLong();
+    final java.util.concurrent.atomic.AtomicLong genNames = new java.util.concurrent.atomic.AtomicLong();
 
     Shield(Blocker blocker, Prefs prefs) {
         this.blocker = blocker;
         this.prefs = prefs;
     }
 
+    static volatile boolean paused;
+
     @JavascriptInterface
     public String init(String k, String href) {
-        if (!blocker.key(k) || href == null) return "null";
+        if (!blocker.key(k) || href == null || paused) return "null";
         inits.incrementAndGet();
         String out = blocker.init(href, prefs.adsOn());
         lastInit = href.length() > 120 ? href.substring(0, 120) : href;
@@ -33,7 +37,10 @@ final class Shield {
     public String gen(String k, String host, String names) {
         if (!blocker.key(k) || !prefs.adsOn()) return "";
         gens.incrementAndGet();
-        return blocker.generic(host, names);
+        if (names != null) genNames.addAndGet(names.length());
+        String out = blocker.generic(host, names);
+        genChars.addAndGet(out.length());
+        return out;
     }
 
     @JavascriptInterface

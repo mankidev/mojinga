@@ -44,34 +44,138 @@ public final class SmallWeb extends Engine {
         super(ID, "Mojinga", 1.0, true);
     }
 
-    public static void load(List<InputStream> ins) throws IOException {
+    private static final class Ints {
+        int[] a = new int[4];
+        int n;
+
+        void add(int v) {
+            if (n == a.length) a = java.util.Arrays.copyOf(a, n * 2);
+            a[n++] = v;
+        }
+    }
+
+    static int budget() {
+        long max = Runtime.getRuntime().maxMemory();
+        return (int) Math.max(20000, Math.min(150000, max / 4 / 1000));
+    }
+
+    static int[] shares(int[] lines, int cap) {
+        Integer[] order = new Integer[lines.length];
+        for (int i = 0; i < order.length; i++) order[i] = i;
+        java.util.Arrays.sort(order, (x, y) -> Integer.compare(lines[x], lines[y]));
+        int[] take = new int[lines.length];
+        int left = cap;
+        for (int k = 0; k < order.length; k++) {
+            int i = order[k];
+            take[i] = Math.min(lines[i], left / (order.length - k));
+            left -= take[i];
+        }
+        return take;
+    }
+
+    private static final class Lines implements java.io.Closeable {
+        private final InputStream in;
+        private final byte[] buf = new byte[65536];
+        private int pos;
+        private int lim;
+        byte[] line = new byte[4096];
+        int len;
+
+        Lines(java.io.File f) throws IOException {
+            in = new GZIPInputStream(new java.io.FileInputStream(f), 65536);
+        }
+
+        boolean next() throws IOException {
+            len = 0;
+            while (true) {
+                if (pos == lim) {
+                    lim = in.read(buf);
+                    pos = 0;
+                    if (lim <= 0) {
+                        lim = 0;
+                        return len > 0;
+                    }
+                }
+                byte b = buf[pos++];
+                if (b == '\n') return true;
+                if (len == line.length) line = java.util.Arrays.copyOf(line, len * 2);
+                line[len++] = b;
+            }
+        }
+
+        @Override
+        public void close() throws IOException {
+            in.close();
+        }
+    }
+
+    private static int count(java.io.File f) throws IOException {
+        int n = 0;
+        try (InputStream in = new GZIPInputStream(new java.io.FileInputStream(f), 65536)) {
+            byte[] buf = new byte[65536];
+            for (int k; (k = in.read(buf)) > 0; ) for (int i = 0; i < k; i++) if (buf[i] == '\n') n++;
+        }
+        return n;
+    }
+
+    private static long mix(byte[] host, int n) {
+        long h = 1125899906842597L;
+        for (int i = 0; i < n; i++) h = 31 * h + (host[i] & 0xff);
+        h ^= h >>> 33;
+        h *= 0xff51afd7ed558ccdL;
+        h ^= h >>> 33;
+        return h & Long.MAX_VALUE;
+    }
+
+    public static void load(List<java.io.File> files, int cap) throws IOException {
+        int[] lines = new int[files.size()];
+        for (int i = 0; i < lines.length; i++) lines[i] = count(files.get(i));
+        int[] take = shares(lines, cap);
         List<String> hosts = new ArrayList<>();
         List<String> titles = new ArrayList<>();
         List<String> descs = new ArrayList<>();
-        Map<String, List<Integer>> build = new HashMap<>();
+        Map<String, Ints> build = new HashMap<>();
         java.util.Set<String> seen = new java.util.HashSet<>();
-        for (InputStream in : ins) {
-            BufferedReader r = new BufferedReader(new InputStreamReader(new GZIPInputStream(in), StandardCharsets.UTF_8));
-            for (String line; (line = r.readLine()) != null; ) {
-                String[] f = line.split("\t", -1);
-                if (f.length < 5 || !seen.add(f[0])) continue;
-                int id = hosts.size();
-                hosts.add(f[0]);
-                titles.add(f[1]);
-                descs.add(f[2]);
-                String[] words = f[4].split(" ");
-                for (int i = 0; i < words.length && i < 64; i++) {
-                    if (words[i].isEmpty()) continue;
-                    build.computeIfAbsent(words[i], k -> new ArrayList<>()).add(id << 6 | i);
+        for (int fi = 0; fi < lines.length; fi++) {
+            if (take[fi] == 0) continue;
+            long keep = lines[fi] <= take[fi] ? Long.MAX_VALUE : (long) ((double) take[fi] / lines[fi] * Long.MAX_VALUE);
+            int kept = 0;
+            try (Lines r = new Lines(files.get(fi))) {
+                while (kept < take[fi] && r.next()) {
+                    int tab = -1;
+                    for (int i = 0; i < r.len; i++) {
+                        if (r.line[i] == '\t') {
+                            tab = i;
+                            break;
+                        }
+                    }
+                    if (tab <= 0) continue;
+                    if (keep != Long.MAX_VALUE && mix(r.line, tab) >= keep) continue;
+                    String line = new String(r.line, 0, r.len, StandardCharsets.UTF_8);
+                    String host = line.substring(0, line.indexOf('\t'));
+                    String[] f = line.split("\t", -1);
+                    if (f.length < 5 || !seen.add(host)) continue;
+                    int id = hosts.size();
+                    hosts.add(host);
+                    titles.add(f[1]);
+                    descs.add(f[2]);
+                    kept++;
+                    String[] words = f[4].split(" ");
+                    for (int i = 0; i < words.length && i < 64; i++) {
+                        if (words[i].isEmpty()) continue;
+                        Ints l = build.get(words[i]);
+                        if (l == null) build.put(words[i], l = new Ints());
+                        l.add(id << 6 | i);
+                    }
                 }
             }
         }
         java.util.TreeMap<String, int[]> postings = new java.util.TreeMap<>();
-        for (Map.Entry<String, List<Integer>> e : build.entrySet()) {
-            List<Integer> l = e.getValue();
-            int[] a = new int[l.size()];
-            for (int i = 0; i < a.length; i++) a[i] = l.get(i);
-            postings.put(e.getKey(), a);
+        for (java.util.Iterator<Map.Entry<String, Ints>> it = build.entrySet().iterator(); it.hasNext(); ) {
+            Map.Entry<String, Ints> e = it.next();
+            Ints l = e.getValue();
+            postings.put(e.getKey(), l.n == l.a.length ? l.a : java.util.Arrays.copyOf(l.a, l.n));
+            it.remove();
         }
         index = new Index(hosts.toArray(new String[0]), titles.toArray(new String[0]),
                 descs.toArray(new String[0]), postings);
@@ -88,19 +192,13 @@ public final class SmallWeb extends Engine {
             if (file.exists()) files.add(file);
         }
         if (files.isEmpty() || index != null && !changed) return;
-        List<InputStream> ins = new ArrayList<>();
+        index = null;
         try {
-            for (java.io.File f : files) ins.add(new java.io.FileInputStream(f));
-            load(ins);
+            load(files, budget());
         } catch (IOException | RuntimeException e) {
             for (java.io.File f : files) f.delete();
-        } finally {
-            for (InputStream in : ins) {
-                try {
-                    in.close();
-                } catch (IOException ignored) {
-                }
-            }
+        } catch (OutOfMemoryError e) {
+            index = null;
         }
     }
 

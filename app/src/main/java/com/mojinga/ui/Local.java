@@ -109,6 +109,8 @@ final class Local {
                 case "":
                     return page("home.html");
                 case "/search":
+                    wakePolls();
+                    Jank.search("search page " + uri.getQueryParameter("tab"));
                     return results(early(uri));
                 case "/view":
                     return page("view.html");
@@ -131,6 +133,9 @@ final class Local {
                     return icon(uri.getQueryParameter("h"));
                 case "/api/bench":
                     return bench(uri);
+                case "/api/jank":
+                    if (!com.mojinga.Dev.ON) return status(404, "Not Found");
+                    return jank(uri);
                 case "/api/subniche":
                     return subniche(uri);
                 case "/api/thumb":
@@ -141,9 +146,44 @@ final class Local {
             }
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
+            if (Jank.ON) Jank.mark("http 503 interrupted " + path + "?" + uri.getEncodedQuery());
             return status(503, "Interrupted");
         } catch (IOException e) {
+            if (Jank.ON) Jank.mark("http 500 " + e + " " + path + "?" + uri.getEncodedQuery());
             return status(500, "Error");
+        } catch (RuntimeException e) {
+            if (Jank.ON) {
+                java.io.StringWriter sw = new java.io.StringWriter();
+                e.printStackTrace(new java.io.PrintWriter(sw));
+                Jank.mark("http crash " + path + " " + sw.toString().replace('\n', ' ').replace('\t', ' '));
+            }
+            throw e;
+        }
+    }
+
+    private static volatile int navEpoch;
+
+    static void wakePolls() {
+        navEpoch++;
+    }
+
+    private interface Waiter {
+        void await(long ms) throws InterruptedException;
+    }
+
+    private static boolean waitSliced(int epoch, Waiter w) throws InterruptedException {
+        long end = System.currentTimeMillis() + POLL_MS;
+        while (true) {
+            long left = end - System.currentTimeMillis();
+            if (left <= 0) return true;
+            long slice = Math.min(left, 300);
+            long t0 = System.currentTimeMillis();
+            w.await(slice);
+            if (navEpoch != epoch) {
+                if (Jank.ON) Jank.mark("poll released by navigation");
+                return false;
+            }
+            if (System.currentTimeMillis() - t0 < slice) return true;
         }
     }
 
@@ -264,7 +304,7 @@ final class Local {
             try {
                 while (System.currentTimeMillis() - t0 < 45000) {
                     long now = System.currentTimeMillis() - t0;
-                    count = job.ranked(prefs.indie(), prefs::siteFactor).size();
+                    count = job.ranked(prefs.indie(), prefs::siteFactor, prefs.sitesRevision()).size();
                     if (count > 0 && first < 0) first = now;
                     if (job.settled() && ready < 0) ready = now;
                     if (job.done()) {
@@ -347,9 +387,12 @@ final class Local {
                 String note = com.mojinga.engine.Engine.note(s.engine);
                 if (note != null) b.append("  last run: ").append(note).append('\n');
             }
-            List<Result> ranked = job.ranked(prefs.indie(), prefs::siteFactor);
+            for (String h : meta.health()) b.append("HEALTH ").append(h).append('\n');
+            long rankStart = System.nanoTime();
+            List<Result> ranked = job.ranked(prefs.indie(), prefs::siteFactor, prefs.sitesRevision());
+            long rankMs = (System.nanoTime() - rankStart) / 1_000_000;
             Set<String> kept = new HashSet<>();
-            b.append("\nRANKED ").append(ranked.size()).append('\n');
+            b.append("\nRANKED ").append(ranked.size()).append(" in ").append(rankMs).append(" ms, last full ranking ").append(job.lastRankMs).append(" ms\n");
             if (!media) b.append("TOPIC ").append(job.topic() == null ? "-" : job.topic()).append('\n');
             if (!media) {
                 b.append("NICHES ").append(job.nichesPending() ? "still loading" : String.valueOf(job.niches())).append('\n');
@@ -420,14 +463,82 @@ final class Local {
         } catch (NumberFormatException ignored) {
         }
         boolean light = "1".equals(uri.getQueryParameter("light"));
+        if (seen >= 0) {
+            Job existing;
+            synchronized (this) {
+                existing = jobs.get(tab + "\n" + q.trim() + (light ? "\nlight" : ""));
+            }
+            if (existing == null || existing.stoppedEarly()) {
+                if (Jank.ON) Jank.mark("poll stale " + tab + " \"" + q + "\"");
+                return respond("application/json", ("{\"stale\":true,\"v\":" + seen + ",\"done\":true,\"results\":[]}").getBytes(StandardCharsets.UTF_8), 200, "OK");
+            }
+        }
         Job job = jobFor(q, tab, light, "1".equals(uri.getQueryParameter("fresh")));
         if ("1".equals(uri.getQueryParameter("more"))) job.more();
         if (seen >= 0) {
-            job.await(seen, POLL_MS);
-            Job source = webSource(job, q);
-            if (source != job && source != null && job.done() && job.version() == seen) source.awaitNiches(POLL_MS);
+            int epoch = navEpoch;
+            int since = seen;
+            if (waitSliced(epoch, ms -> job.await(since, ms))) {
+                Job source = webSource(job, q);
+                if (source != job && source != null && job.done() && job.version() == seen) waitSliced(epoch, source::awaitNiches);
+            }
+            long gap = RANK_GAP_MS - (System.currentTimeMillis() - job.rankedAt());
+            if (!job.done() && job.rankedAt() > 0 && gap > 0) job.pause(Math.min(gap, RANK_GAP_MS));
         }
-        return respond("application/json", json(job, indie, q), 200, "OK");
+        long t0 = android.os.SystemClock.uptimeMillis();
+        byte[] body = json(job, indie, q);
+        long ms = android.os.SystemClock.uptimeMillis() - t0;
+        if (job.version() != lastJankVersion) {
+            lastJankVersion = job.version();
+            Jank.mark("state v=" + job.version() + " json " + ms + " ms " + body.length / 1024 + " KB" + (job.done() ? " done" : ""));
+            if (job.done()) {
+                StringBuilder e = new StringBuilder("engines");
+                for (Meta.Status st : job.statuses()) e.append(' ').append(st.engine).append('=').append(st.count).append('/').append(st.ms).append(st.blocked ? "B" : "");
+                Jank.mark(e.toString());
+                if (Jank.ON) logResults(job, indie, q, tab);
+            }
+        }
+        return respond("application/json", body, 200, "OK");
+    }
+
+    private volatile int lastJankVersion = -1;
+
+    private void logResults(Job job, double indie, String q, Object tab) {
+        List<Result> results = job.ranked(indie, prefs::siteFactor, prefs.sitesRevision());
+        Jank.mark("query \"" + q + "\" tab=" + tab + " results=" + results.size());
+        int n = 0;
+        for (Result r : results) {
+            if (++n > 300) break;
+            StringBuilder b = new StringBuilder("hit ").append(n).append(' ').append(String.join(",", r.found.keySet()));
+            b.append(" | ").append(r.url);
+            if (r.title != null && !r.title.isEmpty()) b.append(" | ").append(r.title.length() > 90 ? r.title.substring(0, 90) : r.title);
+            if (r.thumb != null && !r.thumb.isEmpty() && !r.thumb.startsWith("data:")) b.append(" | img ").append(r.thumb.length() > 200 ? r.thumb.substring(0, 200) : r.thumb);
+            if (r.media != null && !r.media.isEmpty() && !r.media.startsWith("data:")) b.append(" | media ").append(r.media.length() > 200 ? r.media.substring(0, 200) : r.media);
+            Jank.mark(b.toString());
+        }
+        List<String> drops = job.drops();
+        Jank.mark("dropped " + drops.size());
+        int k = 0;
+        for (String d : drops) {
+            if (++k > 300) break;
+            Jank.mark("drop " + k + " " + (d.length() > 260 ? d.substring(0, 260) : d));
+        }
+    }
+    private static final long RANK_GAP_MS = 450;
+
+    private WebResourceResponse jank(Uri uri) {
+        String p = uri.getQueryParameter("p");
+        if (p != null) {
+            for (String line : p.split("\n")) if (!line.isEmpty()) Jank.page(line.length() > 160 ? line.substring(0, 160) : line);
+            return respond("application/json", "{}".getBytes(StandardCharsets.UTF_8), 200, "OK");
+        }
+        if ("1".equals(uri.getQueryParameter("clear"))) Jank.clear();
+        String mode = uri.getQueryParameter("scouts");
+        if (mode != null && mode.matches("alpha|hidden|away")) {
+            if (http instanceof Scout) ((Scout) http).placement(mode);
+            Jank.mark("scouts " + mode);
+        }
+        return respond("text/plain; charset=utf-8", Jank.dump().getBytes(StandardCharsets.UTF_8), 200, "OK");
     }
 
     private static final long READY_WAIT_MS = 400;
@@ -452,6 +563,10 @@ final class Local {
             while (!job.settled() && System.currentTimeMillis() < until) job.await(job.version(), until - System.currentTimeMillis());
         }
         if (!job.settled()) return respond("text/html", html, 200, "OK");
+        if (Jank.ON) {
+            Jank.mark("embedded v=" + job.version() + (job.done() ? " done" : ""));
+            logResults(job, prefs.indie(), job.query.text, job.tab);
+        }
         String data = new String(json(job, prefs.indie(), job.query.text), StandardCharsets.UTF_8)
                 .replace("</", "<\\/").replace("\u2028", "\\u2028").replace("\u2029", "\\u2029");
         String page = new String(html, StandardCharsets.UTF_8);
@@ -538,6 +653,7 @@ final class Local {
                 job = newJob(q, tab);
                 jobs.put(key, job);
                 if (typing) typed = job;
+                if (tab == Job.Tab.IMAGES && !light) job.attachVideoCovers();
                 if ((tab == Job.Tab.IMAGES || tab == Job.Tab.VIDEOS) && !light) {
                     String webKey = Job.Tab.WEB + "\n" + q.trim();
                     Job web = jobs.get(webKey);
@@ -583,7 +699,7 @@ final class Local {
         int version = job.version();
         boolean done = job.done();
         List<Meta.Status> statuses = job.statuses();
-        List<Result> results = job.settled() ? job.ranked(indie, prefs::siteFactor) : new java.util.ArrayList<>();
+        List<Result> results = job.settled() ? job.ranked(indie, prefs::siteFactor, prefs.sitesRevision()) : new java.util.ArrayList<>();
         if (job.askedMs < 0) job.askedMs = System.currentTimeMillis() - job.born;
         if (!results.isEmpty() && job.firstShownMs < 0) job.firstShownMs = System.currentTimeMillis() - job.born;
         JsonStringWriter w = JsonWriter.string().object()
@@ -608,7 +724,11 @@ final class Local {
             Meta.Status s = last.get(e.id);
             w.object().value("id", e.id).value("name", e.name);
             if (e.hidden()) w.value("hidden", true);
-            if (s == null) {
+            if (s == null && meta.blockedRest(e.id)) {
+                w.value("state", "blocked").value("count", 0).value("ms", 0);
+                String verify = e.verifyUrl(job.query);
+                if (verify != null) w.value("verify", "/verify?e=" + e.id + "&u=" + Uri.encode(verify));
+            } else if (s == null) {
                 w.value("state", "wait");
             } else {
                 boolean blocked = s.blocked && counts.get(e.id) == 0;
@@ -735,6 +855,18 @@ final class Local {
         }
         if (data.length == 0) return status(404, "Not Found");
         return respond(sniff(data), data, 200, "OK");
+    }
+
+    byte[] iconFor(String host) {
+        java.util.concurrent.Future<byte[]> f = loadIcon(host);
+        if (f == null) return null;
+        try {
+            return f.get(8, java.util.concurrent.TimeUnit.SECONDS);
+        } catch (Exception e) {
+            return null;
+        } finally {
+            iconLoads.remove(host, f);
+        }
     }
 
     private java.util.concurrent.Future<byte[]> loadIcon(String host) {
@@ -906,6 +1038,7 @@ final class Local {
     }
 
     private static WebResourceResponse status(int code, String reason) {
+        if (Jank.ON && code >= 400) Jank.mark("http " + code + " " + reason + " at " + new Throwable().getStackTrace()[1]);
         return respond("text/plain", new byte[0], code, reason);
     }
 

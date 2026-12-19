@@ -58,7 +58,105 @@ public final class Meta {
 
     public List<Engine> runnable(Query q, Engine.Vertical v) {
         List<Engine> out = new java.util.ArrayList<>();
-        for (Engine e : engines) if (e.vertical() == v && !e.passive() && (q.page == 1 || e.paged())) out.add(e);
+        for (Engine e : engines) if (e.vertical() == v && !e.passive() && (q.page == 1 || e.paged()) && !resting(e.id)) out.add(e);
+        return out;
+    }
+
+    private static final long REST_MS = 5_000;
+    private static final long REST_MAX_MS = 120_000;
+    private static final long BLOCK_REST_MS = 60_000;
+    private static final long BLOCK_REST_MAX_MS = 1_800_000;
+    private static final long GOOGLE_BLOCK_REST_MS = 600_000;
+    private long googleBlockedUntil;
+    private int googleBlocks;
+
+    private static boolean google(String id) {
+        return id.startsWith("google");
+    }
+    private static final long LIMIT_NEW_MS = 7000;
+    private static final long LIMIT_MIN_MS = 6000;
+    private static final long LIMIT_MAX_MS = 9000;
+
+    private static final class Health {
+        double avg;
+        int fails;
+        long restUntil;
+        String why;
+    }
+
+    private final java.util.Map<String, Health> health = new java.util.HashMap<>();
+
+    private long limit(String id) {
+        synchronized (health) {
+            Health h = health.get(id);
+            if (h == null || h.avg == 0) return LIMIT_NEW_MS;
+            return Math.max(LIMIT_MIN_MS, Math.min(LIMIT_MAX_MS, (long) (3 * h.avg) + 2000));
+        }
+    }
+
+    private void succeeded(String id, long ms, int count) {
+        synchronized (health) {
+            Health h = health.computeIfAbsent(id, k -> new Health());
+            h.fails = 0;
+            h.restUntil = 0;
+            if (google(id)) {
+                googleBlockedUntil = 0;
+                googleBlocks = 0;
+            }
+            if (count > 0) h.avg = h.avg == 0 ? ms : 0.7 * h.avg + 0.3 * ms;
+        }
+    }
+
+    private void failed(String id, boolean blocked, String why) {
+        synchronized (health) {
+            Health h = health.computeIfAbsent(id, k -> new Health());
+            h.fails++;
+            long base = blocked ? BLOCK_REST_MS : REST_MS;
+            long max = blocked ? BLOCK_REST_MAX_MS : REST_MAX_MS;
+            h.restUntil = System.currentTimeMillis() + Math.min(max, base << Math.min(h.fails - 1, 12));
+            h.why = why;
+            if (blocked && google(id)) {
+                googleBlocks++;
+                googleBlockedUntil = Math.max(googleBlockedUntil, System.currentTimeMillis()
+                        + Math.min(BLOCK_REST_MAX_MS, GOOGLE_BLOCK_REST_MS << Math.min(googleBlocks - 1, 2)));
+                Trace.log("google rest " + (googleBlockedUntil - System.currentTimeMillis()) / 1000 + " s after " + id + " blocked");
+            }
+        }
+    }
+
+    public boolean blockedRest(String id) {
+        synchronized (health) {
+            return google(id) && googleBlockedUntil > System.currentTimeMillis();
+        }
+    }
+
+    public boolean resting(String id) {
+        synchronized (health) {
+            Health h = health.get(id);
+            if (google(id) && googleBlockedUntil > System.currentTimeMillis()) return true;
+            return h != null && h.restUntil > System.currentTimeMillis();
+        }
+    }
+
+    public void wake(String id) {
+        synchronized (health) {
+            Health h = health.get(id);
+            if (h != null) h.restUntil = 0;
+            if (google(id)) googleBlockedUntil = 0;
+        }
+    }
+
+    public List<String> health() {
+        long now = System.currentTimeMillis();
+        List<String> out = new java.util.ArrayList<>();
+        synchronized (health) {
+            for (java.util.Map.Entry<String, Health> en : new java.util.TreeMap<>(health).entrySet()) {
+                Health h = en.getValue();
+                String line = en.getKey() + " avg " + Math.round(h.avg) + " ms, limit " + limit(en.getKey()) + " ms, fails " + h.fails;
+                if (h.restUntil > now) line += ", resting " + (h.restUntil - now) / 1000 + " s (" + h.why + ")";
+                out.add(line);
+            }
+        }
         return out;
     }
 
@@ -70,7 +168,15 @@ public final class Meta {
         pool.execute(() -> {
             long t0 = System.nanoTime();
             try {
-                List<Hit> hits = fetch(e, q, http).get();
+                List<Hit> hits;
+                try {
+                    hits = fetch(e, q, http).get(limit(e.id), java.util.concurrent.TimeUnit.MILLISECONDS);
+                } catch (java.util.concurrent.ExecutionException first) {
+                    boolean mine = !(http instanceof Http.Guarded) || !((Http.Guarded) http).stopped();
+                    if (!(first.getCause() instanceof Http.Stopped) || !mine) throw first;
+                    long left = Math.max(1000, limit(e.id) - ms(t0));
+                    hits = fetch(e, q, http).get(left, java.util.concurrent.TimeUnit.MILLISECONDS);
+                }
                 if (q.page > 1) {
                     List<Hit> moved = new java.util.ArrayList<>();
                     for (Hit h : hits) {
@@ -78,11 +184,18 @@ public final class Meta {
                     }
                     hits = moved;
                 }
+                succeeded(e.id, ms(t0), hits.size());
                 sink.deliver(new Status(e.id, hits.size(), ms(t0), null, false), hits);
+            } catch (java.util.concurrent.TimeoutException te) {
+                String why = "no answer in " + ms(t0) + " ms";
+                failed(e.id, false, why);
+                sink.deliver(new Status(e.id, 0, ms(t0), why, false), null);
             } catch (java.util.concurrent.ExecutionException ee) {
                 Throwable c = ee.getCause();
-                if (c instanceof Http.Blocked) sink.deliver(new Status(e.id, 0, ms(t0), c.getMessage(), true), null);
-                else sink.deliver(new Status(e.id, 0, ms(t0), String.valueOf(c == null ? ee.getMessage() : c.getMessage()), false), null);
+                String why = String.valueOf(c == null ? ee.getMessage() : c.getMessage());
+                boolean blocked = c instanceof Http.Blocked;
+                if (!(c instanceof Http.Stopped)) failed(e.id, blocked, why);
+                sink.deliver(new Status(e.id, 0, ms(t0), why, blocked), null);
             } catch (Exception ex) {
                 sink.deliver(new Status(e.id, 0, ms(t0), String.valueOf(ex.getMessage()), false), null);
             }

@@ -136,6 +136,7 @@ public abstract class Engine {
         e.add(new Yandex());
         e.add(new Yep());
         e.add(new Mwmbl());
+        e.add(new Awesome());
         e.add(new DuckDuckGo());
         e.add(new Bing());
         e.add(new Google());

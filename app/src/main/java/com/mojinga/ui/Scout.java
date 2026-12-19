@@ -113,6 +113,7 @@ final class Scout extends Http {
     }
 
     private static final long WARM_IDLE_MS = 4000;
+    private static final long WARM_GAP_MS = 900;
     private final Set<String> busy = new java.util.HashSet<>();
 
     private void idleLater(String key, long ms) {
@@ -123,14 +124,18 @@ final class Scout extends Http {
     }
 
     void warm(Iterable<String> urls) {
-        act.runOnUiThread(() -> {
-            for (String url : urls) {
-                String key = Uri.parse(url).getHost();
-                if (key == null || views.containsKey(key)) continue;
-                view(key).loadUrl(url, langHeaders(url));
+        long delay = 0;
+        for (String url : urls) {
+            String key = Uri.parse(url).getHost();
+            if (key == null) continue;
+            ui.postDelayed(() -> {
+                if (views.containsKey(key)) return;
+                WebView v = Jank.timed("scout view " + key, () -> view(key));
+                Jank.timed("scout load " + key, () -> v.loadUrl(url, langHeaders(url)));
                 idleLater(key, WARM_IDLE_MS);
-            }
-        });
+            }, delay);
+            delay += WARM_GAP_MS;
+        }
     }
 
     private WebResourceResponse filter(String key, WebResourceRequest req) {
@@ -335,7 +340,7 @@ final class Scout extends Http {
     private WebView view(String key) {
         WebView v = views.get(key);
         if (v != null) return v;
-        v = new WebView(act);
+        v = Jank.view(act, "scout " + key);
         WebSettings s = v.getSettings();
         s.setJavaScriptEnabled(true);
         s.setDomStorageEnabled(true);
@@ -359,12 +364,28 @@ final class Scout extends Http {
         v.setFocusable(false);
         v.setClickable(false);
         v.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
-        v.setAlpha(0f);
+        place(v);
         android.util.DisplayMetrics dm = act.getResources().getDisplayMetrics();
         host.addView(v, 0, new FrameLayout.LayoutParams(Math.min(dm.widthPixels, dm.heightPixels),
                 Math.max(dm.widthPixels, dm.heightPixels)));
         views.put(key, v);
         return v;
+    }
+
+    static volatile String placement = "away";
+
+    void placement(String mode) {
+        placement = mode;
+        ui.post(() -> {
+            for (WebView v : views.values()) place(v);
+        });
+    }
+
+    private void place(WebView v) {
+        String mode = placement;
+        v.setAlpha(0f);
+        v.setVisibility("hidden".equals(mode) ? View.INVISIBLE : View.VISIBLE);
+        v.setTranslationX("away".equals(mode) ? -3f * act.getResources().getDisplayMetrics().widthPixels : 0f);
     }
 
     private String desktopUa(String mobile) {

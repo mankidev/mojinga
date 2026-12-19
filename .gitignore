@@ -1,5 +1,6 @@
 build/
 .libdex/
+.rescache/
 *.apk
 *.idsig
 *.keystore

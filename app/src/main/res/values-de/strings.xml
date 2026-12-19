@@ -9,11 +9,13 @@
     <string name="js_on">JavaScript auf dieser Website einschalten</string>
     <string name="forget">Alles vergessen und schließen</string>
     <string name="open_with">Mit einer anderen App öffnen?</string>
+    <string name="open_in">In %1$s öffnen?</string>
     <string name="open">Öffnen</string>
     <string name="cancel">Abbrechen</string>
     <string name="block_ads">Werbeblocker</string>
     <string name="safe_search">SafeSearch</string>
     <string name="block_trackers">Trackerblocker</string>
+    <string name="dev_mode">Entwicklermodus</string>
     <string name="tabs">Tabs</string>
     <string name="new_tab">Neuer Tab</string>
     <string name="close_tab">Tab schließen</string>

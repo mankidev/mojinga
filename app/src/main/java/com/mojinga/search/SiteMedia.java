@@ -15,7 +15,8 @@ import java.util.regex.Pattern;
 
 final class SiteMedia {
     static final String ID = "sites";
-    private static final int PAGES = 12;
+    private static final int PAGES = 24;
+    private static final int PER_HOST = 2;
     private static final int PER_PAGE = 4;
     private static final int VIDEO_PAGES = 20;
     private static final Pattern DAILYMOTION = Pattern.compile("dailymotion\\.com/video/([A-Za-z0-9]+)|dai\\.ly/([A-Za-z0-9]+)");
@@ -31,7 +32,14 @@ final class SiteMedia {
     private SiteMedia() {
     }
 
+    static final long EARLY_MS = 2500;
+
     static List<Hit> collect(List<Result> web, Http http, boolean videos, List<String> terms) {
+        return collect(web, http, videos, terms, null);
+    }
+
+    static List<Hit> collect(List<Result> web, Http http, boolean videos, List<String> terms,
+            java.util.function.Consumer<List<Hit>> early) {
         List<Hit> direct = new ArrayList<>();
         if (videos) {
             List<Result> rest = new ArrayList<>();
@@ -44,33 +52,48 @@ final class SiteMedia {
         }
         web = new ArrayList<>(web);
         web.removeIf(r -> r.go != null);
+        java.util.Map<String, Integer> perHost = new java.util.HashMap<>();
+        web.removeIf(r -> perHost.merge(Sites.host(r.url), 1, Integer::sum) > PER_HOST);
         int n = Math.min(videos ? VIDEO_PAGES : PAGES, web.size());
-        @SuppressWarnings("unchecked")
-        List<Hit>[] found = new List[n];
+        java.util.concurrent.atomic.AtomicReferenceArray<List<Hit>> found = new java.util.concurrent.atomic.AtomicReferenceArray<>(n);
         List<Thread> threads = new ArrayList<>();
         for (int i = 0; i < n; i++) {
             Result r = web.get(i);
             int at = i;
-            Thread t = new Thread(() -> found[at] = page(http, r, videos, terms));
+            Thread t = new Thread(() -> found.set(at, page(http, r, videos, terms)));
             t.setPriority(Thread.MIN_PRIORITY);
             t.setDaemon(true);
             t.start();
             threads.add(t);
         }
-        long end = System.currentTimeMillis() + 7000;
+        long start = System.currentTimeMillis();
+        long end = start + 7000;
+        if (early != null) {
+            join(threads, start + EARLY_MS);
+            early.accept(merge(direct, found));
+        }
+        join(threads, end);
+        return merge(direct, found);
+    }
+
+    private static void join(List<Thread> threads, long until) {
         for (Thread t : threads) {
             try {
-                t.join(Math.max(1, end - System.currentTimeMillis()));
+                t.join(Math.max(1, until - System.currentTimeMillis()));
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
-                break;
+                return;
             }
         }
+    }
+
+    private static List<Hit> merge(List<Hit> direct, java.util.concurrent.atomic.AtomicReferenceArray<List<Hit>> found) {
         List<Hit> out = new ArrayList<>();
         Set<String> seen = new HashSet<>();
         for (Hit h : direct) if (seen.add(h.media)) out.add(h.at(out.size()));
         for (int round = 0; round < PER_PAGE; round++) {
-            for (List<Hit> l : found) {
+            for (int i = 0; i < found.length(); i++) {
+                List<Hit> l = found.get(i);
                 if (l == null || round >= l.size()) continue;
                 Hit h = l.get(round);
                 String key = h.media != null ? h.media : h.thumb;

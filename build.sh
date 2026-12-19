@@ -22,7 +22,8 @@ for tool in aapt2 zipalign apksigner zip; do
 done
 [ -f "$R8_JAR" ] || curl -sfL -o "$R8_JAR" https://dl.google.com/android/maven2/com/android/tools/r8/8.13.25/r8-8.13.25.jar
 
-D8() { "$JAVA_HOME/bin/java" -cp "$R8_JAR" com.android.tools.r8.D8 "$@"; }
+FAST_JVM=(-XX:TieredStopAtLevel=1 -XX:+UseSerialGC)
+D8() { "$JAVA_HOME/bin/java" "${FAST_JVM[@]}" -cp "$R8_JAR" com.android.tools.r8.D8 "$@"; }
 
 LIBS=("$ROOT"/app/libs/*.jar)
 CLASSPATH="$(printf '%s:' "${LIBS[@]}")"
@@ -35,16 +36,35 @@ fi
 
 rm -rf "$OUT"
 mkdir -p "$OUT/gen" "$OUT/classes" "$OUT/dex"
+DEV_ON=false
+[ "${DEV:-0}" = "1" ] && DEV_ON=true && echo ">> developer build"
+mkdir -p "$OUT/gen/com/mojinga"
+printf 'package com.mojinga;\n\npublic final class Dev {\n    public static final boolean ON = %s;\n\n    private Dev() {\n    }\n}\n' "$DEV_ON" > "$OUT/gen/com/mojinga/Dev.java"
 
 echo ">> aapt2"
-aapt2 compile --dir "$ROOT/app/src/main/res" -o "$OUT/res.zip"
+RESCACHE="$ROOT/.rescache"
+RESSUM="$(command find "$ROOT/app/src/main/res" -type f -print0 | sort -z | xargs -0 sha256sum | sha256sum | cut -c1-16)"
+if [ -f "$RESCACHE/$RESSUM.zip" ]; then
+  cp "$RESCACHE/$RESSUM.zip" "$OUT/res.zip"
+else
+  aapt2 compile --dir "$ROOT/app/src/main/res" -o "$OUT/res.zip"
+  rm -rf "$RESCACHE" && mkdir -p "$RESCACHE" && cp "$OUT/res.zip" "$RESCACHE/$RESSUM.zip"
+fi
+ASSETS="$ROOT/app/src/main/assets"
+if [ "$DEV_ON" = false ]; then
+  cp -r "$ASSETS" "$OUT/assets"
+  for page in "$OUT"/assets/*.html; do
+    sed -i '/^<script>.*window\.__jank={/d' "$page"
+  done
+  ASSETS="$OUT/assets"
+fi
 aapt2 link -o "$OUT/base.apk" -I "$ANDROID_JAR" --manifest "$ROOT/app/src/main/AndroidManifest.xml" \
-  -R "$OUT/res.zip" -A "$ROOT/app/src/main/assets" --java "$OUT/gen" \
+  -R "$OUT/res.zip" -A "$ASSETS" --java "$OUT/gen" \
   --min-sdk-version $MIN_SDK --target-sdk-version $TARGET_SDK --auto-add-overlay
 
 echo ">> javac"
 command find "$ROOT/app/src/main/java" "$OUT/gen" -name '*.java' > "$OUT/sources.txt"
-"$JAVA_HOME/bin/javac" --release 11 -encoding UTF-8 -nowarn -Xlint:-options \
+"$JAVA_HOME/bin/javac" "${FAST_JVM[@]/#/-J}" --release 11 -encoding UTF-8 -nowarn -Xlint:-options \
   -cp "$ANDROID_JAR:$CLASSPATH" -d "$OUT/classes" "@$OUT/sources.txt" 2>"$OUT/javac.log" \
   || { cat "$OUT/javac.log" >&2; exit 1; }
 
@@ -75,5 +95,5 @@ else
   apksigner sign --ks "$DEBUG_KEYSTORE" --ks-pass pass:android --key-pass pass:android \
     --min-sdk-version $MIN_SDK --out "$OUT/mojinga.apk" "$OUT/aligned.apk"
 fi
-apksigner verify --min-sdk-version $MIN_SDK "$OUT/mojinga.apk"
+[ "$DEV_ON" = true ] || apksigner verify --min-sdk-version $MIN_SDK "$OUT/mojinga.apk"
 echo "OK -> $OUT/mojinga.apk ($(du -h "$OUT/mojinga.apk" | cut -f1))"

@@ -28,6 +28,7 @@ final class Outlinks {
     private static final int PAGES = 10;
     private static final int SAVER_PAGES = 4;
     private static final int BYTES = 500_000;
+    private static final int PAGE_BYTES = 250_000;
     private static final int SAVER_BYTES = 200_000;
     private static final int CHECK = 10;
     private static final int SAVER_CHECK = 4;
@@ -251,6 +252,7 @@ final class Outlinks {
         for (int i = 0; i < web.size() && pool.size() < SOURCE_POOL; i++) {
             Result r = web.get(i);
             if (r.kind == Sites.Kind.PLATFORM || r.kind == Sites.Kind.GOOGLE || r.kind == Sites.Kind.SEO) continue;
+            if (Sites.heavy(r.host)) continue;
             if (r.go != null || r.url == null || !r.url.startsWith("http")) continue;
             if (cover(r.title + " " + r.snippet + " " + r.url, terms) == 0) continue;
             if (!hosts.add(bare(r.host))) continue;
@@ -280,7 +282,7 @@ final class Outlinks {
         long t0 = System.currentTimeMillis();
         try {
             String url = secure(r.url);
-            byte[] body = http.prefix(url, saving ? SAVER_BYTES : BYTES);
+            byte[] body = http.prefix(url, saving ? SAVER_BYTES : r.kind == Sites.Kind.WIKI ? BYTES : PAGE_BYTES);
             String raw = new String(body, StandardCharsets.UTF_8);
             Document doc = Jsoup.parse(raw, url);
             if (DEAD.matcher(doc.title()).find() || adult(doc, r.url)) {

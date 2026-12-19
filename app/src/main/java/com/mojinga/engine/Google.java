@@ -25,6 +25,7 @@ import java.util.TreeMap;
 
 final class Google extends Engine {
     private static final long RESOLVE_MS = 1500;
+    private static final int MAX_RESOLVE = 3;
 
     Google() {
         super("google", "Google", 1.0, false);
@@ -80,6 +81,7 @@ final class Google extends Engine {
             if (href == null && !opaque(raw)) continue;
             Element block = a.closest("div.g, div[data-hveid], div.MjjYud");
             Element s = block == null ? null : block.selectFirst(".VwiC3b, div[data-sncf], div[style*=-webkit-line-clamp]");
+            if (href == null) href = videoLink(block == null ? a.parent() : block);
             String shown = href == null ? shownUrl(a) : null;
             if (href == null && shown == null && noCite == null) {
                 Element around = block == null ? a.parent() : block;
@@ -95,7 +97,7 @@ final class Google extends Engine {
         ExecutorService pool = Executors.newFixedThreadPool(6);
         try {
             for (String[] r : rows) {
-                if (r[0] != null) {
+                if (r[0] != null || opaque >= MAX_RESOLVE) {
                     pending.add(null);
                     continue;
                 }
@@ -137,7 +139,10 @@ final class Google extends Engine {
                 if (got.add(r[0])) add(out, r[0], r[2], r[3], null);
             } else if (r[4] != null) {
                 String shown = r[4];
-                if (got.contains(shown) || !URI.create(shown).getRawPath().equals("/")) shown = shown + "#mjg-" + Integer.toHexString(r[2].hashCode());
+                String search = platformSearch(shown, r[2]);
+                if (search != null) shown = search;
+                else if (PLATFORM_HOST.containsValue(shown)) continue;
+                else if (got.contains(shown) || !URI.create(shown).getRawPath().equals("/")) shown = shown + "#mjg-" + Integer.toHexString(r[2].hashCode());
                 if (got.add(shown)) add(out, shown, r[2], r[3], null, r[1]);
             }
         }
@@ -153,6 +158,29 @@ final class Google extends Engine {
             Map.entry("Pinterest", "https://www.pinterest.com/"), Map.entry("LinkedIn", "https://www.linkedin.com/"),
             Map.entry("Twitch", "https://www.twitch.tv/"), Map.entry("Vimeo", "https://vimeo.com/"),
             Map.entry("X (formerly Twitter)", "https://x.com/"), Map.entry("X", "https://x.com/"));
+
+    private static final java.util.regex.Pattern VIDEO_ID = java.util.regex.Pattern.compile(
+            "(?:youtube\\.com/(?:watch\\?v=|shorts/|embed/)|youtu\\.be/|ytimg\\.com/vi(?:_webp)?/)([A-Za-z0-9_-]{11})");
+
+    static String videoLink(Element block) {
+        if (block == null || block.select("h3").size() > 1) return null;
+        java.util.regex.Matcher m = VIDEO_ID.matcher(block.outerHtml());
+        return m.find() ? "https://www.youtube.com/watch?v=" + m.group(1) : null;
+    }
+
+    static String platformSearch(String shown, String title) {
+        String t = title.replaceFirst("\\s*(\\.\\.\\.|\u2026)\\s*$", "").trim();
+        if (t.isEmpty()) return null;
+        String enc;
+        try {
+            enc = java.net.URLEncoder.encode(t, "UTF-8");
+        } catch (java.io.UnsupportedEncodingException e) {
+            return null;
+        }
+        if (shown.equals("https://www.youtube.com/")) return "https://www.youtube.com/results?search_query=" + enc;
+        if (shown.equals("https://www.tiktok.com/")) return "https://www.tiktok.com/search?q=" + enc;
+        return null;
+    }
 
     static String shownUrl(Element a) {
         Element cur = a;

@@ -23,7 +23,7 @@ public final class Ranker {
             "zh", "ar", "cs", "sv", "da", "fi", "no", "nb", "hu", "ro", "uk", "vi", "th", "he", "fa", "hi", "ms", "bg", "sk", "hr",
             "sr", "sl", "lt", "lv", "et", "tr");
     private static final Set<String> PATH_LANG_SKIP = Set.of("id", "no", "hi", "ms", "et", "th", "he", "uk", "hr", "it");
-    private static final java.util.regex.Pattern LANG_PATH = java.util.regex.Pattern.compile("^https?://[^/]+/([a-z]{2})(?:[-_][a-z]{2})?/");
+    private static final java.util.regex.Pattern LANG_PATH = java.util.regex.Pattern.compile("^https?://[^/]+/([a-z]{2})(?:[-_][a-z]{2})?(?:/|$|[?#])");
     private static final java.util.regex.Pattern URL_TITLE = java.util.regex.Pattern.compile("^(https?://|www\\.)\\S+$");
     private static final java.util.regex.Pattern ADULT_OFF = java.util.regex.Pattern.compile(
             "addict|therap|counsel|recover|treat|rehab|nofap|compulsive|problematic|clinic|psycholog|psychiatr");
@@ -86,7 +86,7 @@ public final class Ranker {
     private final Map<String, Engine> engines = new HashMap<>();
 
     private static final List<String> ENGINE_ORDER = java.util.Arrays.asList(
-            "direct", "google", "bing", "yandex", "yep", "ddg", "mojeek", "brave", "marginalia", "mwmbl", "index", "links", "insite");
+            "direct", "google", "bing", "yandex", "yep", "ddg", "mojeek", "brave", "marginalia", "mwmbl", "awesome", "index", "links", "insite");
 
     private static final java.util.Set<String> WEAK_ENGINES = new java.util.HashSet<>(java.util.Arrays.asList("marginalia", "mwmbl", "index"));
     private static final int WEAK_OFFSET = 8;
@@ -362,8 +362,20 @@ public final class Ranker {
         Set<String> fam = new HashSet<>();
         for (String id : r.found.keySet()) if (!WEAK_INDEX.contains(id)) fam.add(family(id));
         if (fam.size() >= 2) return true;
+        if (squash(fold(r.title)).equals(name) || squash(fold(lastSegment(r.url))).equals(name)) return true;
         if (!squash(fold(r.title + " " + r.snippet)).contains(name)) return false;
         return topicHits(r, topic) > 0;
+    }
+
+    private static String lastSegment(String url) {
+        if (url == null) return "";
+        String path = url.replaceFirst("[?#].*$", "").replaceFirst("^https?://[^/]+", "").replaceFirst("/+$", "");
+        String seg = path.substring(path.lastIndexOf('/') + 1);
+        try {
+            return java.net.URLDecoder.decode(seg.replace("+", "%2B"), "UTF-8");
+        } catch (java.io.UnsupportedEncodingException | IllegalArgumentException e) {
+            return seg;
+        }
     }
 
     private static int topicHits(Result r, List<String> topic) {
@@ -407,6 +419,13 @@ public final class Ranker {
         if (topic.size() > TOPIC_WORDS) topic = new ArrayList<>(topic.subList(0, TOPIC_WORDS));
         if (topic.size() < 2) return null;
         Set<Result> anchored = new HashSet<>(anchors);
+        int others = 0, related = 0;
+        for (Result r : pool) {
+            if (anchored.contains(r) || siteLabels.contains(label(r.host))) continue;
+            others++;
+            if (topicHits(r, topic) > 0) related++;
+        }
+        if (others >= 5 && related == 0) return null;
         for (Result r : pool) {
             if (anchored.contains(r) || siteLabels.contains(label(r.host))) {
                 r.score *= 1.15;
@@ -611,17 +630,24 @@ public final class Ranker {
         if (terms.isEmpty() || texts.isEmpty()) return terms;
         List<String> folded = new ArrayList<>();
         for (String t : texts) folded.add(fold(t == null ? "" : t));
+        List<String> squashed = new ArrayList<>();
+        for (String f : folded) squashed.add(squash(f));
+        List<String[]> words = null;
         List<String> out = new ArrayList<>(terms);
         for (int i = 0; i < out.size(); i++) {
             String t = out.get(i);
             if (t.length() < 5 || t.chars().allMatch(Character::isDigit)) continue;
             int exact = 0;
-            for (String f : folded) if (f.contains(t) || squash(f).contains(t)) exact++;
+            for (int k = 0; k < folded.size(); k++) if (folded.get(k).contains(t) || squashed.get(k).contains(t)) exact++;
             if (exact * 10 >= folded.size()) continue;
+            if (words == null) {
+                words = new ArrayList<>();
+                for (String f : folded) words.add(NON_WORD.split(f));
+            }
             Map<String, Integer> votes = new HashMap<>();
-            for (String f : folded) {
+            for (String[] ws : words) {
                 java.util.Set<String> mine = new java.util.HashSet<>();
-                for (String w : f.split("[^\\p{L}\\p{N}]+")) {
+                for (String w : ws) {
                     if (Math.abs(w.length() - t.length()) <= 2 && close(t, w)) mine.add(w);
                 }
                 for (String w : mine) votes.merge(w, 1, Integer::sum);
@@ -660,7 +686,27 @@ public final class Ranker {
     }
 
     static String squash(String folded) {
-        return folded.replaceAll("[^\\p{L}\\p{N}]+", "");
+        int n = folded.length();
+        StringBuilder b = null;
+        for (int i = 0; i < n; ) {
+            int c = folded.codePointAt(i);
+            int w = Character.charCount(c);
+            if (wordChar(c)) {
+                if (b != null) b.appendCodePoint(c);
+            } else if (b == null) {
+                b = new StringBuilder(n);
+                b.append(folded, 0, i);
+            }
+            i += w;
+        }
+        return b == null ? folded : b.toString();
+    }
+
+    private static boolean wordChar(int c) {
+        if (c < 128) return c >= 'a' && c <= 'z' || c >= '0' && c <= '9' || c >= 'A' && c <= 'Z';
+        if (Character.isLetter(c)) return true;
+        int t = Character.getType(c);
+        return t == Character.DECIMAL_DIGIT_NUMBER || t == Character.LETTER_NUMBER || t == Character.OTHER_NUMBER;
     }
 
     private static boolean has(String text, String squashed, String t) {
@@ -681,7 +727,7 @@ public final class Ranker {
         }
     }
 
-    static List<String> terms(String q) {
+    public static List<String> terms(String q) {
         List<String> out = new ArrayList<>();
         for (String w : fold(q).split("[^\\p{L}\\p{N}]+")) {
             if (w.length() < 2 || STOP.contains(w)) continue;
@@ -690,9 +736,21 @@ public final class Ranker {
         return out;
     }
 
-    static String fold(String s) {
+    private static final java.util.regex.Pattern MARKS = java.util.regex.Pattern.compile("\\p{M}+");
+    private static final java.util.regex.Pattern NON_WORD = java.util.regex.Pattern.compile("[^\\p{L}\\p{N}]+");
+    private static final int FOLD_CACHE_MAX = 8000;
+    private static final java.util.concurrent.ConcurrentHashMap<String, String> FOLDED = new java.util.concurrent.ConcurrentHashMap<>();
+
+    public static String fold(String s) {
+        String known = FOLDED.get(s);
+        if (known != null) return known;
         String lower = s.toLowerCase(Locale.ROOT).replace('ı', 'i');
-        return Normalizer.normalize(lower, Normalizer.Form.NFD).replaceAll("\\p{M}+", "");
+        boolean ascii = true;
+        for (int i = 0; i < lower.length() && ascii; i++) if (lower.charAt(i) > 127) ascii = false;
+        String out = ascii ? lower : MARKS.matcher(Normalizer.normalize(lower, Normalizer.Form.NFD)).replaceAll("");
+        if (FOLDED.size() > FOLD_CACHE_MAX) FOLDED.clear();
+        FOLDED.put(s, out);
+        return out;
     }
 
     private static List<Result> spread(List<Result> sorted, String subject) {

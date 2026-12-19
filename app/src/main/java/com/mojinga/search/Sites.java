@@ -17,6 +17,12 @@ public final class Sites {
             "scribd.com", "slideshare.net", "issuu.com", "trendyol.com", "hepsiburada.com",
             "aliexpress.com", "temu.com", "etsy.com", "walmart.com", "tumblr.com");
 
+    private static final Set<String> HEAVY = set(
+            "netflix.com", "imdb.com", "xbox.com", "playstation.com", "store.steampowered.com", "g2a.com",
+            "notion.so", "spotify.com", "apple.com", "microsoft.com", "epicgames.com", "nintendo.com",
+            "primevideo.com", "disneyplus.com", "twitch.tv", "vimeo.com", "dailymotion.com", "kinguin.net",
+            "reddit.com");
+
     private static final Set<String> GOOGLE = set(
             "youtube.com", "youtu.be", "blogspot.com", "blogger.com", "sites.google.com",
             "books.google.com", "google.com", "google.com.tr", "support.google.com",
@@ -78,7 +84,27 @@ public final class Sites {
         return new HashSet<>(Arrays.asList(items));
     }
 
+    private static final int MEMO_MAX = 20_000;
+    private static final java.util.concurrent.ConcurrentHashMap<String, String> HOSTS = new java.util.concurrent.ConcurrentHashMap<>();
+    private static final java.util.concurrent.ConcurrentHashMap<String, String> KEYS = new java.util.concurrent.ConcurrentHashMap<>();
+    private static final java.util.concurrent.ConcurrentHashMap<String, Kind> KINDS = new java.util.concurrent.ConcurrentHashMap<>();
+    private static final java.util.regex.Pattern GOOGLE_HOST = java.util.regex.Pattern.compile("^(books\\.)?google\\.[a-z.]+$");
+    private static final java.util.regex.Pattern SPAM_HOST = java.util.regex.Pattern.compile("[a-z]{3,}\\d{4,}\\..+");
+
+    private static <V> V memo(java.util.concurrent.ConcurrentHashMap<String, V> map, String k, java.util.function.Function<String, V> make) {
+        V v = map.get(k);
+        if (v != null) return v;
+        if (map.size() > MEMO_MAX) map.clear();
+        v = make.apply(k);
+        map.put(k, v);
+        return v;
+    }
+
     public static String host(String url) {
+        return url == null ? "" : memo(HOSTS, url, Sites::parseHost);
+    }
+
+    private static String parseHost(String url) {
         try {
             String h = URI.create(url).getHost();
             if (h == null) return "";
@@ -92,6 +118,10 @@ public final class Sites {
     }
 
     public static String key(String url) {
+        return memo(KEYS, url, Sites::parseKey);
+    }
+
+    private static String parseKey(String url) {
         try {
             URI u = URI.create(url);
             String path = u.getRawPath() == null ? "" : u.getRawPath();
@@ -128,19 +158,29 @@ public final class Sites {
         }
     }
 
+    public static boolean heavy(String host) {
+        if (host == null) return false;
+        String h = host.toLowerCase(Locale.ROOT).replaceFirst("^(www|m)\\.", "");
+        return inSet(h, HEAVY) || inSet(h, PLATFORM) || googleOwned(h);
+    }
+
     static boolean googleOwned(String host) {
         if (inSet(host, GOOGLE)) return true;
-        return host.matches("^(books\\.)?google\\.[a-z.]+$");
+        return GOOGLE_HOST.matcher(host).matches();
     }
 
     public static Kind classify(String url, String title) {
+        return memo(KINDS, url + "\n" + (title == null ? "\u0000" : title), k -> parseKind(url, title));
+    }
+
+    private static Kind parseKind(String url, String title) {
         String host = host(url);
         String lower = url.toLowerCase(Locale.ROOT);
         String path = lower.substring(Math.min(lower.length(), lower.indexOf(host) + host.length()));
         if (googleOwned(host)) return Kind.GOOGLE;
-        if (inSet(host, SEO) || host.matches("[a-z]{3,}\\d{4,}\\..+")) return Kind.SEO;
+        if (inSet(host, SEO) || SPAM_HOST.matcher(host).matches()) return Kind.SEO;
         if (inSet(host, FORUM_HOSTS) || FORUM_HOST.matcher(host).find()) {
-            return host.endsWith("reddit.com") ? Kind.PLATFORM : Kind.FORUM;
+            return Kind.FORUM;
         }
         if (inSet(host, PLATFORM)) return Kind.PLATFORM;
         if (title != null && SEO_TITLE.matcher(title).find()) return Kind.SEO;

@@ -9,11 +9,13 @@
     <string name="js_on">Bu sitede JavaScript\'i aç</string>
     <string name="forget">Her şeyi unut ve kapat</string>
     <string name="open_with">Başka bir uygulamayla açılsın mı?</string>
+    <string name="open_in">%1$s ile açılsın mı?</string>
     <string name="open">Aç</string>
     <string name="cancel">Vazgeç</string>
     <string name="block_ads">Reklam engelleyici</string>
     <string name="safe_search">Güvenli arama</string>
     <string name="block_trackers">İzleme engelleyici</string>
+    <string name="dev_mode">Geliştirici modu</string>
     <string name="tabs">Sekmeler</string>
     <string name="new_tab">Yeni sekme</string>
     <string name="close_tab">Sekmeyi kapat</string>

@@ -16,8 +16,9 @@ class GoogleImages extends Engine {
             "\\[\"(https://encrypted-tbn\\d\\.gstatic\\.com/images\\?q[^\"]+)\",(\\d+),(\\d+)\\],\\[\"(https?://[^\"]+)\",(\\d+),(\\d+)\\]");
     private static final Pattern PAGE = Pattern.compile(
             "\"2003\":\\[null,\"[^\"]*\",\"(https?://[^\"]+)\",\"((?:[^\"\\\\]|\\\\.)*)\"");
-    private static final String EXTRACT = "(function(){var h=document.documentElement.outerHTML,P=/\\[\"https:\\/\\/encrypted-tbn\\d\\.gstatic\\.com\\/images\\?q[^\"]+\",\\d+,\\d+\\],\\[\"https?:\\/\\/[^\"]+\",\\d+,\\d+\\]/g,Q=/\"2003\":\\[null,\"[^\"]*\",\"https?:\\/\\/[^\"]+\",\"(?:[^\"\\\\]|\\\\.)*\"/g,o=[],m,n;while((m=P.exec(h))){Q.lastIndex=P.lastIndex;n=Q.exec(h);if(n&&n.index+n[0].length<=P.lastIndex+4000)o.push(m[0]+' '+n[0]);}return o.length?o.join('\\n'):h})()";
+    private static final String EXTRACT = "(function(){var h=document.documentElement.outerHTML,P=/\\[\"https:\\/\\/encrypted-tbn\\d\\.gstatic\\.com\\/images\\?q[^\"]+\",\\d+,\\d+\\],\\[\"https?:\\/\\/[^\"]+\",\\d+,\\d+\\]/g,Q=/\"2003\":\\[null,\"[^\"]*\",\"https?:\\/\\/[^\"]+\",\"(?:[^\"\\\\]|\\\\.)*\"/g,o=[],a=[],m,n,i,e,x;while((m=P.exec(h)))a.push([m.index,P.lastIndex,m[0]]);for(i=0;i<a.length;i++){e=a[i][1];x=i+1<a.length?a[i+1][0]:h.length;Q.lastIndex=e;n=Q.exec(h);if(n&&n.index+n[0].length<=Math.min(x,e+4000))o.push(a[i][2]+' '+n[0]);}return o.length?o.join('\\n'):h})()";
     private static final Pattern UNI = Pattern.compile("\\\\u([0-9a-fA-F]{4})");
+    private static final Pattern TIKTOK_COVER = Pattern.compile("^https://www\\.tiktok\\.com/api/img/\\?itemId=(\\d{15,20})(?:&|$)");
 
     GoogleImages() {
         super("googleimg", "Google", 0.8, false);
@@ -51,18 +52,29 @@ class GoogleImages extends Engine {
         List<Hit> out = list();
         Set<String> seen = new HashSet<>();
         Matcher m = PAIR.matcher(body);
-        while (m.find()) {
+        List<int[]> spans = new java.util.ArrayList<>();
+        while (m.find()) spans.add(new int[]{m.start(), m.end()});
+        for (int i = 0; i < spans.size(); i++) {
+            m.find(spans.get(i)[0]);
             String thumb = unescape(m.group(1));
             String media = unescape(m.group(4));
             if (seen.contains(media)) continue;
-            int end = Math.min(body.length(), m.end() + 4000);
+            int next = i + 1 < spans.size() ? spans.get(i + 1)[0] : body.length();
+            int end = Math.min(next, Math.min(body.length(), m.end() + 4000));
             Matcher p = PAGE.matcher(body).region(m.end(), end);
             if (!p.find()) continue;
             seen.add(media);
             double h = Double.parseDouble(m.group(2)), w = Double.parseDouble(m.group(3));
-            addMedia(out, unescape(p.group(1)), unescape(p.group(2)), thumb, media, null, null, h > 0 ? w / h : 0);
+            addMedia(out, page(unescape(p.group(1)), media), unescape(p.group(2)), thumb, media, null, null, h > 0 ? w / h : 0);
         }
         return out;
+    }
+
+    private static String page(String page, String media) {
+        Matcher m = TIKTOK_COVER.matcher(media);
+        String host = com.mojinga.search.Sites.host(page);
+        boolean onTiktok = host != null && (host.equals("tiktok.com") || host.endsWith(".tiktok.com"));
+        return onTiktok && m.find() ? "https://www.tiktok.com/@/video/" + m.group(1) : page;
     }
 
     private static String unescape(String s) {
