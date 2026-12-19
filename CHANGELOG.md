@@ -1,5 +1,22 @@
 # Changelog
 
+## 0.1.4
+
+- Links from curated awesome lists on GitHub show up in the results when your topic has one.
+- The first results appear sooner, and the list sorts faster while the search runs.
+- An engine that stops answering or blocks the app rests for a while, so the search no longer waits on it.
+- Google's "I'm not a robot" check now goes through.
+- Bing results that have nothing to do with your words are left out.
+- Google video results open the video, and the same page found twice shows up once.
+- Language copies of the same page show up once.
+- A search for a site by its name keeps the right results when its old domain now shows something else.
+- Reading the linked pages uses about half the mobile data.
+- When a link opens another app, the dialog names the app.
+- Saved images get the right file type.
+- Similar images that are off topic go to the end of the list.
+- Tabs on the results page react on the first touch.
+- The download and copy text icons in the link menu draw correctly.
+
 ## 0.1.3
 
 - Ads and trackers are also blocked with the uBlock Origin lists. Ad slots are hidden on the page and ad scripts are stopped before they run.

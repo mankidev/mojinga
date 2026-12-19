@@ -32,6 +32,7 @@ a0:06:76:8b:a8:bb:82:fa:75:31:d7:67:97:ff:d1:47:e4:f4:1d:4c:df:f7:55:36:23:c1:82
 - Content farms, dead pages and results that miss your words are left out
 - Small websites from the [quietweb](https://github.com/mankidev/quietweb) index, searched on the phone
 - Sites linked from the top results, and searches inside the sites you found
+- Links from curated awesome lists on GitHub that match your topic
 - A query that is the name of a site puts that site first
 - The search starts while you type, so results are often ready when you press Enter
 - Related searches built from the tag and category pages of the sites in your results, run for you as you scroll
@@ -57,7 +58,6 @@ a0:06:76:8b:a8:bb:82:fa:75:31:d7:67:97:ff:d1:47:e4:f4:1d:4c:df:f7:55:36:23:c1:82
 | Third-party cookies | blocked | kept |
 | Link parameters removed | `utm_source`, `utm_medium`, `utm_campaign`, `fbclid`, `gclid`, `msclkid` | `fbclid`, `gclid`, `msclkid` |
 | Left after closing | nothing | cookie, IndexedDB |
-| X-Requested-With | app name sent | not sent |
 | WebRTC local IP | visible | hidden |
 
 ### Browsing
